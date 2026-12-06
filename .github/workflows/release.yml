@@ -1,25 +1,8 @@
-name: npm release
+name: Release
 
 on:
-  workflow_dispatch:
-    inputs:
-      tag:
-        description: Version tag pointing to the dispatched main commit (vX.Y.Z)
-        required: true
-      mode:
-        description: Validate only, or stage for npm approval
-        type: choice
-        options: [validate, stage]
-        default: validate
-      package:
-        description: Package to stage (approve the worker on npm first)
-        type: choice
-        options: [worker, projects]
-        default: worker
-      bootstrap:
-        description: Use the temporary first-release token instead of npm OIDC
-        type: boolean
-        default: false
+  push:
+    tags: ['v[0-9]*']
 
 permissions:
   contents: read
@@ -29,12 +12,7 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  ci:
-    if: github.ref == 'refs/heads/main'
-    uses: ./.github/workflows/ci.yml
-
   validate:
-    needs: ci
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -46,36 +24,37 @@ jobs:
           node-version: '24'
           package-manager-cache: false
       - run: npm install --global npm@12.2.3 --ignore-scripts
-      - run: bash scripts/check-release.sh
-        env:
-          RELEASE_TAG: ${{ inputs.tag }}
-          RELEASE_MODE: ${{ inputs.mode }}
+      - name: Verify release tag and generate release notes
+        run: |
+          mkdir -p dist
+          bash scripts/check-release.sh > dist/release-notes.md
       - run: npm ci --ignore-scripts
+      - run: npm test
+      - run: npm run test:release
       - run: npm install --prefix .pi-cli --ignore-scripts --no-package-lock @earendil-works/pi-coding-agent@1.8.0
       - run: npm run test:package -- .pi-cli/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js
         env:
           PI_PROJECTS_PACK_OUTPUT: dist
-      - name: Require the exact worker to be public before staging Projects
-        if: inputs.mode == 'stage' && inputs.package == 'projects'
-        run: |
-          version="$(node -p 'require("./packages/projects-worker/package.json").version')"
-          resolved="$(npm view --registry=https://registry.npmjs.org "@rwjblue/pi-projects-worker@$version" version)"
-          test "$resolved" = "$version"
       - uses: actions/upload-artifact@v4
         with:
           name: release-tarballs
-          path: dist/*.tgz
+          path: |
+            dist/*.tgz
+            dist/release-notes.md
           if-no-files-found: error
 
-  stage:
+  publish:
     needs: validate
-    if: inputs.mode == 'stage' && github.ref == 'refs/heads/main' && github.ref_protected
+    if: github.ref_protected
     runs-on: ubuntu-latest
     environment: npm-release
     permissions:
       contents: read
       id-token: write
     steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v6
         with:
           node-version: '24'
@@ -86,27 +65,27 @@ jobs:
         with:
           name: release-tarballs
           path: dist
-      - name: Select a checked tarball
-        env:
-          TARGET: ${{ inputs.package }}
-          RELEASE_TAG: ${{ inputs.tag }}
+      - name: Publish checked tarballs with npm Trusted Publishing
         run: |
-          case "$TARGET" in
-            worker) name=rwjblue-pi-projects-worker ;;
-            projects) name=rwjblue-pi-projects ;;
-            *) exit 1 ;;
-          esac
-          # npm interprets a bare "dist/package.tgz" as a GitHub repository.
-          tarball="./dist/$name-${RELEASE_TAG#v}.tgz"
-          test -f "$tarball"
-          printf 'TARBALL=%s\n' "$tarball" >> "$GITHUB_ENV"
-      - name: Stage via npm Trusted Publishing
-        if: '!inputs.bootstrap'
-        run: npm stage publish "$TARBALL" --ignore-scripts --access public --provenance
-      - name: Stage first release with the bootstrap token
-        if: inputs.bootstrap
+          version="${GITHUB_REF_NAME#v}"
+          bash scripts/publish-package.sh @rwjblue/pi-projects-worker "$version" "./dist/rwjblue-pi-projects-worker-$version.tgz"
+          bash scripts/publish-package.sh @rwjblue/pi-projects "$version" "./dist/rwjblue-pi-projects-$version.tgz"
+
+  release-notes:
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-tarballs
+          path: dist
+      - name: Create GitHub release from the changelog
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_BOOTSTRAP_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          test -n "$NODE_AUTH_TOKEN"
-          npm stage publish "$TARBALL" --ignore-scripts --access public --provenance
+          if ! gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" > /dev/null; then
+            gh release create "$GITHUB_REF_NAME" --verify-tag --repo "$GITHUB_REPOSITORY" \
+              --title "$GITHUB_REF_NAME" --notes-file dist/release-notes.md
+          fi

@@ -4,7 +4,9 @@
   "workspaces": ["packages/projects", "packages/projects-worker"],
   "scripts": {
     "test": "npm test --workspaces",
-    "test:package": "npm run test:package --workspace @rwjblue/pi-projects --"
+    "test:package": "npm run test:package --workspace @rwjblue/pi-projects --",
+    "test:release": "node scripts/changelog.mjs check packages/projects/CHANGELOG.md && node --test scripts/changelog.test.mjs",
+    "release:prepare": "bash scripts/prepare-release.sh"
   },
   "engines": { "node": ">=22.19.0" }
 }

@@ -8,4 +8,6 @@ Pi and Rex fixture commands. Use disposable profiles and registries; don't
 touch live Pi settings or worker histories for tests.
 
 Projects and its worker release in lockstep. See [RELEASE.md](RELEASE.md).
-Do not stage or publish without approval.
+For user-visible changes, add an Unreleased changelog bullet from the user's
+point of view, with a link to the PR. Do not push a release tag or publish
+without approval.

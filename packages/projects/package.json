@@ -1,7 +1,7 @@
 {
   "name": "@rwjblue/pi-projects",
   "description": "A local project inbox for Pi coding-agent sessions",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "type": "module",
   "license": "MIT",
   "publishConfig": {
@@ -41,7 +41,8 @@
     "handoffs-ui.ts",
     "rex.mjs",
     "resume.mjs",
-    "guides/"
+    "guides/",
+    "CHANGELOG.md"
   ],
   "scripts": {
     "test": "node --test \"*.test.mjs\" \"test/*.test.mjs\"",
@@ -53,7 +54,7 @@
     ]
   },
   "dependencies": {
-    "@rwjblue/pi-projects-worker": "0.1.0"
+    "@rwjblue/pi-projects-worker": "0.1.1"
   },
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": ">=1.7.0",

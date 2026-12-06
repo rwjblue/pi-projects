@@ -1,0 +1,31 @@
+# Changelog
+
+Notable changes are grouped according to [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+Versions follow [Semantic Versioning](https://semver.org/).
+
+## [Unreleased]
+
+## [0.1.1] - 2026-12-06
+
+### Added
+
+- Check what changed before upgrading in the GitHub release notes, or in
+  `CHANGELOG.md` shipped with the Projects npm package. The worker still
+  installs automatically; no separate upgrade or migration is needed. ([#3](https://github.com/rwjblue/pi-projects/pull/3))
+
+## [0.1.0] - 2026-12-06
+
+### Added
+
+- Open `/projects` to see tasks, blockers, decisions, and worker updates without
+  opening every conversation. ([#1](https://github.com/rwjblue/pi-projects/pull/1))
+- Let a coordinator delegate work to local Durable workers. You can reconnect
+  to a running worker without interrupting it or sending a new prompt. ([#1](https://github.com/rwjblue/pi-projects/pull/1))
+- Install just Projects; npm installs the matching worker automatically.
+  Opening the board to check status doesn't start the worker host. ([#1](https://github.com/rwjblue/pi-projects/pull/1))
+- Use the board and manual chats on Windows. To delegate to local workers, run
+  Pi on macOS or Linux. ([#1](https://github.com/rwjblue/pi-projects/pull/1))
+
+[unreleased]: https://github.com/rwjblue/pi-projects/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/rwjblue/pi-projects/compare/v0.1.0...v0.1.1
+[0.1.0]: https://github.com/rwjblue/pi-projects/tree/v0.1.0

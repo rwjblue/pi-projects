@@ -2,7 +2,7 @@
 // npm run test:package -- /path/to/pi/dist/bundle/cli.js [/path/to/rex]
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { copyFileSync, globSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, globSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { createServer } from "node:http";
 import { once } from "node:events";
@@ -55,11 +55,13 @@ try {
     assert.equal(pack.name, manifest.name);
     assert.equal(pack.version, manifest.version);
     const paths = pack.files.map(({ path }) => path);
-    for (const required of ["LICENSE", "README.md", "package.json", ...manifest.files.filter(path => !path.endsWith("/"))]) {
+    const requiredDocs = ["LICENSE", "README.md", "package.json"];
+    if (dir === projects) requiredDocs.push("CHANGELOG.md");
+    for (const required of [...requiredDocs, ...manifest.files.filter(path => !path.endsWith("/"))]) {
       assert.ok(paths.includes(required), `${required} missing from ${manifest.name}`);
     }
     for (const path of paths) {
-      assert.ok(["LICENSE", "README.md", "package.json"].includes(path) || manifest.files.some(entry =>
+      assert.ok(requiredDocs.includes(path) || manifest.files.some(entry =>
         entry.endsWith("/") ? path.startsWith(entry) : path === entry), `Unexpected artifact entry: ${path}`);
     }
     console.log(`${pack.id}:\n${paths.join("\n")}`);
@@ -109,7 +111,7 @@ try {
   // A timed-out subprocess can hold the scratch directory open on Windows.
   // Keep the install error visible even if cleanup then fails.
   console.error(error.message);
-  for (const name of readdirSync(logs, { throwIfNoEntry: false }) ?? []) {
+  for (const name of existsSync(logs) ? readdirSync(logs) : []) {
     if (name.endsWith(".log")) console.error(readFileSync(join(logs, name), "utf8").split("\n").slice(-40).join("\n"));
   }
   throw error;
