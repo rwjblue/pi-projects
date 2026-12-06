@@ -2,10 +2,13 @@
 
 commit-message-default: auto
 
-Use `npm ci --ignore-scripts` and `npm test` from this workspace root. Verify
-packed installs with `npm run test:package`; see [the README](README.md) for
-Pi and Rex fixture commands. Use disposable profiles and registries; don't
-touch live Pi settings or worker histories for tests.
+Install the pinned toolchain with `mise install --locked` from this
+workspace root. Use `mise exec -- npm ci --ignore-scripts` and
+`mise exec -- npm test`. Verify packed installs with the README's
+[Pi and Rex fixture commands](README.md#develop). Use disposable profiles
+and registries; don't touch live Pi settings or worker histories for tests.
+Use Node's bundled npm. When changing a Node pin, refresh the corresponding
+lock with `mise lock` or `mise -E node22 lock`.
 
 Projects and its worker release in lockstep. See [RELEASE.md](RELEASE.md).
 For user-visible changes, add an Unreleased changelog bullet from the user's

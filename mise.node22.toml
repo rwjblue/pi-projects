@@ -1,0 +1,3 @@
+# Match the minimum supported Node.js version.
+[tools]
+node = "22.19.0"
