@@ -14,7 +14,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Keep these labels stable for required checks; mise pins the actual versions.
+        # Branch protection matches these legacy labels, including '24'.
+        # The macOS and Windows jobs use the default Node pin in mise.toml.
         include:
           - { os: ubuntu-latest, node: '22.19.0', pi: '1.7.0' }
           - { os: macos-latest, node: '24', pi: '1.8.0' }
