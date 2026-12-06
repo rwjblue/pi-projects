@@ -1,3 +1,3 @@
 [tools]
 # Use the npm version bundled with this Node.js release.
-node = "24.22.3"
+node = "26.14.0"
