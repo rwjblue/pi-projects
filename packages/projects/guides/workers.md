@@ -54,7 +54,11 @@ never sends the coordinator transcript or grants it tools. The decision and
 reason appear in `/projects` details without adding a chat turn. Failed or
 interrupted reviews are not retried automatically. A person can review or deny
 the current exact request from the worker's **Actions** menu in `/projects`.
-When upgrading, restart an older host before using a new mode.
+A still-actionable escalation goes to the same
+[coordinator inbox](dashboard.md#automatic-worker-updates) as worker questions
+and results. This inbox does not decide parked requests; the original human
+approval or dispatch grant still controls them. When upgrading, restart an
+older host explicitly.
 
 ## Research over captured text
 

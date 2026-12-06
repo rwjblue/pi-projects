@@ -112,9 +112,10 @@ export async function openWorker(file: string, scope: WorkerScope,
       if (!s.run || s.stop || s.effect) throw new Error("Worker has no authorized running scope or an effect is uncertain.");
       if (s.question?.task !== api.taskId) {
         bump(s);
+        const createdAt = now();
         s.question = { id: randomUUID(), revision: s.rev, task: api.taskId, run: s.run.id,
-          kind, name, args, argsHash, scopeHash: digest(scope), policy: POLICY,
-          deadline: now() + (kind === "permission" ? 15 * 60_000 : 7 * 24 * 60 * 60_000), decision: null };
+          kind, name, args, argsHash, scopeHash: digest(scope), policy: POLICY, createdAt,
+          deadline: createdAt + (kind === "permission" ? 15 * 60_000 : 7 * 24 * 60 * 60_000), decision: null };
       }
       return JSON.parse(JSON.stringify(s.question)) as Question;
     }, ctx);
@@ -138,7 +139,7 @@ export async function openWorker(file: string, scope: WorkerScope,
     requireResearchRun(s, live);
   }, ctx);
   const report = defineTool({
-    name: "project_report", description: "Park for a specific human decision, or save a short handback with evidence and unresolved work. Never starts the coordinator.",
+    name: "project_report", description: "Park for a specific human decision, or save a short handback with evidence and unresolved work. Projects can bring actionable updates to the attached coordinator.",
     callers: ["model"], replay: "safe", parameters: obj({ state: str(), note: str() }),
     async execute({ state, note }, api, ctx) {
       if (grant) await authorizeResearch(api, ctx);
@@ -152,11 +153,14 @@ export async function openWorker(file: string, scope: WorkerScope,
       await api.commit(async (tx) => {
         const s = await tx.doc(State, api.conversationId);
         if (!Object.hasOwn(s.handbacks, api.taskId)) {
-          s.handbacks[api.taskId] = { id: randomUUID(), state, note: body, run: s.run!.id };
+          const live = await tx.doc(LiveDoc, api.conversationId);
+          if (!isRun(live, s) || s.stop) throw new Error("The reporting run is no longer current.");
+          s.handbacks[api.taskId] = { id: randomUUID(), state, note: body, run: s.run!.id,
+            submission: s.run!.submission, createdAt: now() };
           bump(s);
         }
       }, ctx);
-      return result("Handback saved. It does not start the coordinator.");
+      return result("Handback saved. Projects can deliver it after this run settles successfully.");
     },
   });
   const guardedEffect = <P extends object, D extends JsonValue, C extends JsonValue>(
@@ -379,8 +383,9 @@ export async function openWorker(file: string, scope: WorkerScope,
         const s = await read();
         const current = await live();
         const active = isRun(current, s) ? s.run!.id : null;
-        const question = s.question?.run === active && !s.question.decision && s.question.deadline > now() &&
-          (await getTask(s.question.task))?.state.status === "sleeping" ? s.question : null;
+        const q = s.question;
+        const parked = q && q.run === active && !q.decision && q.deadline > now() && !s.stop ? await getTask(q.task) : null;
+        const question = parked?.state.status === "sleeping" && !parked.abortRequested ? q : null;
         const effect = s.effect && (!active || !armed || s.stop) ? s.effect : null;
         const followUps = Object.values(s.commands).filter(r => r.kind === "follow-up" && r.state === "queued").length;
         return { rev: s.rev, run: active, question, decisionHash: question && digest(question), effect, followUps,
@@ -388,6 +393,20 @@ export async function openWorker(file: string, scope: WorkerScope,
           receipts: Object.entries(s.commands).filter(([, r]) => r.kind === "steer" || r.kind === "follow-up").slice(-30)
             .map(([id, r]) => ({ id, kind: r.kind, state: r.state })),
           partial: current.generation?.message ?? null, tools: current.tools ?? [], failure: current.runFailure?.reason ?? null };
+      },
+      // Called only for a changed host projection. LiveDoc becoming idle
+      // is not enough: an aborted/failed or superseded submission is not a result.
+      async settledHandback(view: WorkerView) {
+        const report = view.handbacks.at(-1);
+        if (grant || view.run || view.stopping || view.effect || view.failure || !report?.submission ||
+            report.createdAt === undefined || report.state === "clear") return;
+        return root.commit(async tx => {
+          const s = await tx.doc(State, root.id);
+          const current = await tx.doc(LiveDoc, root.id);
+          if (current.run || s.effect || s.stop || s.run?.id !== report.run || s.run.submission !== report.submission ||
+              Object.values(s.handbacks).at(-1)?.id !== report.id) return;
+          if ((await tx.submission(s.run.submission))?.status === "done") return report;
+        }, context);
       },
       history: async (after = 0) => (await root.entries({ order: "ascending", minEntryId: (after + 1) as EntryId }, 30, undefined, context)).items,
       tick: () => exclusive(async () => {

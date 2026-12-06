@@ -1,4 +1,4 @@
-import type { JsonObject, ModelRef, EntryRecord, LiveState, TaskId } from "@earendil-works/pi-durable";
+import type { JsonObject, ModelRef, EntryRecord, LiveState, SubmissionId, TaskId } from "@earendil-works/pi-durable";
 import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
 import type { POLICY, RESEARCH_POLICY, RESEARCH_VERSION } from "./durable-protocol.ts";
 
@@ -37,11 +37,15 @@ export type CommandReceipt = {
 };
 export type Question = {
   id: string; revision: number; task: TaskId; run: string; kind: "question" | "permission"; name: string;
-  args: JsonObject; argsHash: string; scopeHash: string; policy: typeof POLICY; deadline: number;
+  args: JsonObject; argsHash: string; scopeHash: string; policy: typeof POLICY; deadline: number; createdAt?: number;
   decision: ({ command: string } & ({ answer: string; allow?: never } | { allow: boolean; answer?: never })) | null;
 };
 export type Effect = { task: TaskId; question: string; name: string; run: string };
-export type Handback = { id: string; state: "ready" | "done" | "clear"; note: string; run: string };
+export type Handback = {
+  id: string; state: "ready" | "done" | "clear"; note: string; run: string;
+  // Absent on older handbacks; those still appear on the board.
+  submission?: SubmissionId; createdAt?: number;
+};
 export type WorkerView = {
   rev: number; run: string | null; question: Question | null; decisionHash: string | null; effect: Effect | null;
   followUps: number; paused: boolean; stopping: boolean; handbacks: Handback[];

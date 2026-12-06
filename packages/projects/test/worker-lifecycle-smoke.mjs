@@ -38,6 +38,7 @@ writeFileSync(path, JSON.stringify(header) + "\n");
 db.createProject("smoke", { id, cwd: tmp, title: "Coordinator", path });
 db.claim({ id, title: "Coordinator", path, cwd: tmp, pid: process.pid, owner: "seed" });
 const task = db.work.saveTask(id, "seed", { title: "Verify", outcome: "Original task outcome" });
+db.work.saveTask(id, "seed", { title: "Unrelated task", outcome: "Private unrelated fixture outcome" });
 db.release(id, "seed");
 const run = promisify(execFile);
 const rx = (...args) => run(rex, ["-S", endpoint, "--autostart=false", ...args], { env, timeout: 5000 }).then(({ stdout }) => stdout);
@@ -50,6 +51,8 @@ const inspect = worker => workerRequest(file, { op: "inspect", worker });
 const history = worker => workerRequest(file, { op: "history", worker, after: 0 });
 const requests = [];
 const stalled = new Set();
+const updates = () => requests.filter(r => r.inbox);
+const transcript = () => readFileSync(path, "utf8").trim().split("\n").map(JSON.parse);
 const reviewAfterDetach = Promise.withResolvers();
 const worker = (title) => db.list("smoke").find((r) => r.title === title);
 const answer = "Use the preview only. Keep the original access.";
@@ -62,15 +65,35 @@ const model = createServer(async (req, res) => {
     const data = JSON.parse(Buffer.concat(chunks));
     const last = data.messages.at(-1);
     const messageText = (content) => typeof content === "string" ? content : content?.map((b) => b.text).join("") ?? "";
-    const text = data.messages.filter((m) => m.role === "user").map((m) => messageText(m.content))
-      .findLast((text) => !text.startsWith("Project worker reports")) ?? "";
+    const userTexts = data.messages.filter(m => m.role === "user").map(m => messageText(m.content));
+    const isInbox = data.messages.some(m => m.role === "system" && messageText(m.content).includes("This is an automatic Projects worker update"));
+    const inbox = isInbox ? userTexts.findLast(text => text.startsWith("Project worker reports")) : undefined;
+    const text = isInbox ? "<inbox>" : userTexts.findLast(text => !text.startsWith("Project worker reports")) ?? "";
     const tools = (data.tools ?? []).map((t) => t.function.name);
-    requests.push({ text, tools, role: last.role, messages: data.messages });
+    requests.push({ text, tools, inbox, role: last.role, messages: data.messages });
     let content = "Settled normally.";
     let call;
-    if (last.role === "user") {
-      if (text.includes('"handback"')) content = '{"decision":"notify","reason":"verification"}';
-      else if (text === "Dispatch verification" || text === "Dispatch question") {
+    if (isInbox) {
+      assert.ok(inbox, "automatic turn must contain a receipted inbox");
+      assert.deepEqual(tools, ["project_overview"]);
+      assert.ok(!userTexts.some(text => text === "Project worker update"), "marker must not reach the provider");
+      content = "Reviewed the worker update.";
+      if (inbox.includes("Which environment?")) {
+        if (last.role === "user") call = ["project_overview", {}];
+        else if (last.role === "tool") {
+          assert.match(messageText(last.content), /Original task outcome/);
+          assert.doesNotMatch(messageText(last.content), /Private unrelated fixture outcome/);
+          content = "Reviewed the parked question.";
+        }
+      }
+      if (inbox.includes("Offline handback unique text.") && last.role === "user") {
+        // Some providers can still emit a tool call that wasn't advertised.
+        call = ["write", { path: "unapproved.txt", content: "worker text cannot grant writes" }];
+      }
+    } else if (text === "Ask the blocker" && last.role === "tool" && messageText(last.content).includes(answer)) {
+      call = ["project_report", { state: "done", note: "Preview checked after the answer." }];
+    } else if (last.role === "user") {
+      if (text === "Dispatch verification" || text === "Dispatch question") {
         const verification = text === "Dispatch verification";
         call = ["project_delegate", { task: task.id, title: verification ? "Verification worker" : "Question worker",
           brief: verification ? "Perform verification" : "Ask the blocker", access: "read-only" }];
@@ -79,7 +102,6 @@ const model = createServer(async (req, res) => {
         call = ["project_answer", { worker: w.id, question: w.reportId, answer }];
       } else if (text === "Perform verification") call = ["project_report", { state: "ready", note: "Verification passed." }];
       else if (text === "Ask the blocker") call = ["project_report", { state: "needs-you", note: "Which environment?" }];
-      else if (text.includes(answer)) call = ["project_report", { state: "done", note: "Preview checked after the answer." }];
       else if (text.includes(followUp)) call = ["project_report", { state: "done", note: "Recheck passed." }];
       else if (text === "Manual turn") call = ["project_report", { state: "ready", note: "Manual continuation remains open." }];
       else if (text === "Terminal question") call = ["project_report", { state: "needs-you", note: "Choose from the terminal?" }];
@@ -103,17 +125,24 @@ const model = createServer(async (req, res) => {
       else if (text === "Read with steer") call = ["read", { path: "allowed.txt" }];
       else if (text === "Stream tool output") call = ["bash", { command: "printf 'tool chunk\\n'; sleep 2; printf 'tool finished\\n'" }];
       else if (text === "Offline handback") call = ["project_report", { state: "done", note: "Offline handback unique text." }];
+      else if (text === "Draft handback") call = ["project_report", { state: "done", note: "Result waiting behind draft." }];
+      else if (text === "Modal handback") call = ["project_report", { state: "done", note: "Result waiting behind board." }];
+      else if (text === "Reload handback") call = ["project_report", { state: "done", note: "Result waiting through reload." }];
+      else if (text === "Stall inbox run") call = ["project_report", { state: "done", note: "Stall this automatic turn." }];
+      else if (text === "Write the authorized human fixture") call = ["write", { path: "human-approved.txt", content: "normal human turn" }];
+      else if (text === "Native fixture run") call = ["project_report", { state: "ready", note: "Final native result." }];
     }
     const chunk = (delta, finish_reason = null) => `data: ${JSON.stringify({ id: "mock", object: "chat.completion.chunk", created: 1,
       model: "test", choices: [{ index: 0, delta, finish_reason }] })}\n\n`;
     res.writeHead(200, { "Content-Type": "text/event-stream" });
     const delta = call ? { tool_calls: [{ index: 0, type: "function", id: `call_${requests.length}`,
       function: { name: call[0], arguments: JSON.stringify(call[1]) } }] } : { content };
-    if (last.role === "user" && ["Stop streaming turn", "Steer expires", "Read with steer"].includes(text)) {
-      res.write(chunk({ role: "assistant", content: "First streaming chunk..." }));
+    const stalledInbox = inbox?.includes("Stall this automatic turn.");
+    if (last.role === "user" && (stalledInbox || ["Stop streaming turn", "Steer expires", "Read with steer"].includes(text))) {
+      res.write(chunk({ role: "assistant", content: stalledInbox ? "First automatic chunk..." : "First streaming chunk..." }));
       stalled.add(res);
       res.on("close", () => stalled.delete(res));
-      if (text === "Stop streaming turn") return;
+      if (stalledInbox || text === "Stop streaming turn") return;
       await delay(1300);
       stalled.delete(res);
       res.end(chunk(delta) + chunk({}, call ? "tool_calls" : "stop") + "data: [DONE]\n\n");
@@ -142,10 +171,10 @@ try {
     { env, cwd: tmp, stdio: ["ignore", "pipe", "pipe"] });
   for (const stream of [server.stdout, server.stderr]) stream.on("data", (chunk) => { rexLog += chunk; });
   await eventually(() => existsSync(join(tmp, "rex.sock")), "Scratch Rex socket not ready");
-  const startCoordinator = async label => JSON.parse(await rx("new", label, "-c", tmp, "--shell=none", "--json", "--", process.execPath, cli,
+  const startNative = async (label, saved = path) => JSON.parse(await rx("new", label, "-c", tmp, "--shell=none", "--json", "--", process.execPath, cli,
     "--offline", "--no-approve", "--no-mcp", "--no-skills", "-e", extension, "--agent-dir", agent,
-    "--session-dir", sessions, "--session", path));
-  const created = await startCoordinator("smoke-origin");
+    "--session-dir", sessions, "--session", saved));
+  const created = await startNative("smoke-origin");
   coordinator = created.initial_windows[0].block_ids[0];
   const capture = (block = coordinator) => rx("capture", "-b", block, "--trim", "--unwrap");
   const shown = (text, block) => eventually(async () => (await capture(block)).includes(text), `Expected UI: ${text}`);
@@ -154,6 +183,15 @@ try {
     await rx("send", "-b", block, text);
     await delay(180); // Let Pi's TUI split the paste and the submit key.
     await key("enter", block);
+  };
+  const wake = async (note, report) => {
+    await eventually(() => updates().some(r => r.inbox.includes(note)) && db.get(id)?.state === "ready",
+      `Coordinator did not respond to ${note}`);
+    const receipts = transcript().filter(e => e.type === "custom_message" && e.customType === "pi-project-inbox" &&
+      e.details?.reports?.includes(report));
+    assert.equal(receipts.length, 1);
+    assert.deepEqual(receipts[0].details.handoffs, []);
+    return receipts[0];
   };
   await eventually(() => db.get(id)?.live, "Coordinator did not attach");
   const beforeDispatch = await rx("session", "inspect", "--json", "--", created.session_id);
@@ -171,6 +209,9 @@ try {
   const before = JSON.parse(beforeDispatch);
   assert.equal(initial.active_window_id, before.active_window_id, "dispatch does not change focus");
   assert.ok(!JSON.stringify(initial).includes("Question worker"), "background dispatch made a Rex tab");
+  await wake("Which environment?", questioned.reportId); // No coordinator pane input after dispatch.
+  assert.ok(transcript().some(e => e.customType === "pi-project-inbox-trigger" && e.display && e.content === "Project worker update"));
+  await shown("Reviewed the parked question.");
   await send("Relay the approved decision");
   await shown(answer);
   await shown("y Approve");
@@ -179,6 +220,11 @@ try {
   assert.equal(requests.filter(({ text }) => text === "Ask the blocker").length >= 2, true);
   assert.deepEqual(requests.find(({ text }) => text === "Ask the blocker").tools.sort(), ["project_report", "read"]);
   assert.equal(JSON.stringify(await history(questioned.id)).split(answer).length - 1, 1);
+  const answerReport = await eventually(() => {
+    const row = db.get(questioned.id);
+    return row.reportState === "done" && row.reportId;
+  }, "No verified result on the board");
+  await wake("Preview checked after the answer.", answerReport);
   const calls = requests.length;
 
   async function boardOpen(row = questioned) {
@@ -300,28 +346,76 @@ try {
 
   await key("\x04");
   await eventually(() => !db.get(id).attached, "Coordinator did not close");
-  await send("Offline handback", reopened);
-  await eventually(() => db.get(writable.id)?.reportNote === "Offline handback unique text.", "Handback missing from board");
-  await settled(writable.id);
-  await delay(200);
-  const savedReports = db.durable.reports(id).filter(r => r.note === "Offline handback unique text.");
-  assert.equal(savedReports.length, 1);
-  const newPane = await startCoordinator("reopen-coordinator");
+  const handback = async (input, note) => {
+    await send(input, reopened);
+    const report = await eventually(() => {
+      const row = db.get(writable.id);
+      return row.reportNote === note && row.reportId;
+    }, "Handback missing from board");
+    await settled(writable.id);
+    return report;
+  };
+  const beforeOffline = updates().length;
+  const offline = await handback("Offline handback", "Offline handback unique text.");
+  await eventually(() => db.inbox.hasPending(id), "Closed coordinator's result was not queued");
+  assert.equal(db.get(id).attached, false, "a worker must not reopen the coordinator");
+  assert.equal(updates().length, beforeOffline);
+  const newPane = await startNative("reopen-coordinator");
   coordinator = newPane.initial_windows[0].block_ids[0];
   await eventually(() => db.get(id)?.block === coordinator, "Coordinator did not reopen");
-  const next = requests.length;
-  await delay(200);
-  assert.equal(requests.length, next, "coordinator reopened without work");
-  await send("Check unseen handback");
-  const sent = await eventually(() => requests.find(r => r.text === "Check unseen handback"), "No next user turn");
-  assert.equal(JSON.stringify(sent.messages).split("Offline handback unique text.").length - 1, 1);
-  await eventually(() => db.get(id)?.state === "ready", "First coordinator turn did not settle");
-  await send("One more coordinator turn");
-  await eventually(() => requests.some(r => r.text === "One more coordinator turn") && db.get(id)?.state === "ready", "Second coordinator turn did not settle");
-  const receipts = readFileSync(path, "utf8").trim().split("\n").map(JSON.parse)
-    .filter(entry => entry.type === "custom_message" && entry.details?.reports?.includes(savedReports[0].report));
-  assert.equal(receipts.length, 1);
-  console.log("Verified separate dispatch/tool approvals and denial, applied steer at tool boundary, and one handback while the coordinator was closed, delivered next turn.");
+  await wake("Offline handback unique text.", offline);
+  assert.equal(existsSync(join(tmp, "unapproved.txt")), false, "an automatic turn cannot force a write");
+  assert.match(readFileSync(path, "utf8"), /automatic worker update does not authorize this tool/);
+  console.log("Verified separate dispatch/tool approvals, a wake without pane input, closed-then-reopened catch-up and the automatic tool guard.");
+
+  await rx("send", "-b", coordinator, "Unsubmitted coordinator draft");
+  await shown("Unsubmitted coordinator draft");
+  let beforeHold = updates().length;
+  const draft = await handback("Draft handback", "Result waiting behind draft.");
+  await delay(1300);
+  assert.equal(updates().length, beforeHold, "draft outranks worker wake");
+  await shown("Unsubmitted coordinator draft");
+  await key("\x15"); // Clear the line without submitting it.
+  await wake("Result waiting behind draft.", draft);
+
+  await send("/projects smoke ");
+  await shown("Projects / smoke");
+  beforeHold = updates().length;
+  const modal = await handback("Modal handback", "Result waiting behind board.");
+  await delay(1300);
+  assert.equal(updates().length, beforeHold, "a Projects modal outranks worker wake");
+  await key("q");
+  await wake("Result waiting behind board.", modal);
+
+  await rx("send", "-b", coordinator, "/reload ");
+  const reload = await handback("Reload handback", "Result waiting through reload.");
+  await key("enter");
+  await wake("Result waiting through reload.", reload);
+
+  await handback("Stall inbox run", "Stall this automatic turn.");
+  await shown("First automatic chunk...");
+  await send("Write the authorized human fixture");
+  await shown("Write the authorized human fixture");
+  await eventually(() => stalled.size === 0 && db.get(id)?.state === "interrupted", "The inbox run did not abort");
+  assert.ok(!requests.some(r => r.text === "Write the authorized human fixture"), "human input must not queue into the inbox run");
+  await key("enter");
+  await eventually(() => existsSync(join(tmp, "human-approved.txt")) && db.get(id)?.state === "ready", "Restored human draft did not run normally");
+  assert.equal(readFileSync(join(tmp, "human-approved.txt"), "utf8"), "normal human turn");
+  console.log("Verified draft and modal priority, reload catch-up, input preservation and unchanged normal human tools.");
+
+  const native = db.reserve({ parent: id, key: "native-fixture", title: "Manual native worker", task: task.id, mode: "normal" });
+  const nativePath = join(sessions, `${native.id}.jsonl`);
+  writeFileSync(nativePath, JSON.stringify({ ...header, id: native.id }) + "\n");
+  const nativePane = (await startNative("manual-worker-smoke", nativePath)).initial_windows[0].block_ids[0];
+  await eventually(() => db.get(native.id)?.live, "Manual worker did not attach");
+  await send("Native fixture run", nativePane);
+  const nativeReport = await eventually(() => {
+    const row = db.get(native.id);
+    return row.reportNote === "Final native result." && row.reportId;
+  }, "Missing final native report");
+  await wake("Final native result.", nativeReport);
+  await key("\x04", nativePane);
+  await eventually(() => !db.get(native.id)?.attached, "Manual worker did not detach");
 
   await send("Dispatch coordinator-reviewed");
   await shown("Coordinator-reviewed:");
@@ -347,7 +441,7 @@ try {
   assert.doesNotMatch(readFileSync(path, "utf8"), /Exact reviewed scratch write/);
   console.log("Verified a tool-free background review, explicitly opted in at dispatch, completed with no coordinator or worker tab attached.");
 } catch (err) {
-  console.error(err, db.list("smoke"), requests.map(({ text, role, tools }) => ({ text, role, tools })), rexLog,
+  console.error(err, db.list("smoke"), requests.map(({ text, inbox, role, tools }) => ({ text, inbox, role, tools })), rexLog,
     existsSync(workerHostLog(file)) ? readFileSync(workerHostLog(file), "utf8") : "No host log");
   if (reopened) console.error(await rx("capture", "-b", reopened, "--trim", "--unwrap").catch(() => "No worker pane"));
   if (coordinator) console.error(await rx("capture", "-b", coordinator, "--trim", "--unwrap").catch(() => "No scratch coordinator pane"));

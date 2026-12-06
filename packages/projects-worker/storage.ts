@@ -6,6 +6,7 @@ export type Statement = <Row extends object = Record<string, never>>(sql: string
   Pick<StatementSync, "run"> & {
     get(...params: SQLInputValue[]): Row | undefined;
     all(...params: SQLInputValue[]): Row[];
+    iterate(...params: SQLInputValue[]): IterableIterator<Row>;
   };
 
 export type Transaction = <T>(fn: () => T) => T;

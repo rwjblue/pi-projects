@@ -30,30 +30,26 @@ available actions and **?** for keys; the board and inbox honor Pi’s selection
 bindings. To adopt a library draft in the coordinator, run `/project accept <entry-id>`.
 Use `/project supersede <entry-id>` once an older position is no longer current.
 
-## Optional worker completion notices
+## Automatic worker updates
 
-Completion notices are off by default. In the project's coordinator terminal,
-run `/project notifications on` and confirm to enable them for that project.
-`/project notifications off` stops reviews and drops queued notices. Archiving
-also turns them off; reopening does not opt you back in.
+Fresh worker results and requests that need a person land on the board.
+An idle, attached coordinator also starts a **Project worker update** turn
+in its own Pi conversation. It uses the coordinator's selected model and
+chat context. Results qualify after the reporting run settles successfully;
+a manual `/project done` annotation and addressed handoffs stay passive.
 
-Only a linked worker's new `project_report` handback (`ready` or `done`)
-qualifies, and only once Pi has successfully settled the final run. A
-fresh handback can follow recovered tool errors, but a later tool error
-invalidates it. Ordinary activity, `/project done`, questions, handoffs, and past
-reports stay on the board without a review. If the coordinator is busy, the
-review waits. Nothing starts or reopens a chat.
+Projects never opens a closed coordinator for an update. When you resume or
+reload it, it checks for pending updates. Drafts and dialogs take priority.
+Press **Esc** to stop an inbox turn and pause more automatic updates until
+your next prompt or a new attachment. If you submit a prompt during an
+inbox turn, Projects stops that turn and keeps your text in the editor for
+you to submit normally.
 
-Pi sends only the handback and its linked task outcome (if any) to the
-coordinator's selected model, in a short request with no tools or chat
-history. Most results should be quiet. A useful result gets one short
-notice pointing to `/projects`, not a copy of the report, a verified finding,
-or a new chat turn. The normal board and inbox receipts are unchanged.
-
-An unclaimed notice can survive `/reload`; quitting or switching chats drops
-the old attachment's queue. Each completion is claimed durably before review
-and never retried. It stays quiet if the report has already been seen or
-superseded, or if the model is unavailable, fails, or times out.
+The coordinator can inspect the affected work and continue analysis you
+asked for, but worker text is not approval to dispatch, answer a worker or
+run a tool with effects. The existing exact approval screens still apply.
+If an automatic attempt is interrupted, the same item is not automatically
+retried; find the original on `/projects` or bring it into a regular turn.
 
 ## Open in a browser
 

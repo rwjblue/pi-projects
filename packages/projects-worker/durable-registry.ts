@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
 import type { ChatRow, RegistryServices, State } from "./registry.ts";
+import type { createCoordinatorInbox, InboxSource } from "./coordinator-inbox.ts";
 import type { createWork, Task } from "./work.ts";
 import type {
-  Authorization, CommandKind, CommandReceipt, DispatchData, ResearchGrant, ResearchTarget, ReviewIntent,
+  Authorization, CommandKind, CommandReceipt, DispatchData, Handback, ResearchGrant, ResearchTarget, ReviewIntent,
   ReviewRequest, ReviewVerdict, WorkerCommand, WorkerScope, WorkerView, Workspace,
 } from "./protocol-types.ts";
 import { canonical, digest, expect, POLICY, RESEARCH_POLICY, uuid, validateAuthorization, validateResearch, workspace } from "./durable-protocol.ts";
@@ -36,9 +37,10 @@ type ReviewState = "reviewing" | "delivering" | "escalated" | "unconfirmed" | "a
 type ReviewRow = { worker: string; request: string; state: ReviewState; reason: string; command: string | null };
 type DurableReport = { report: string; chat: string; title: string; state: "ready" | "done"; note: string };
 
-export function durableRegistry({ statement, tx, row, project, work, activeCoordinator, now, line }:
+export function durableRegistry({ statement, tx, row, project, work, activeCoordinator, now, line, inbox }:
   Pick<RegistryServices, "statement" | "tx" | "row" | "project" | "now"> & {
     work: ReturnType<typeof createWork>;
+    inbox: ReturnType<typeof createCoordinatorInbox>;
     activeCoordinator: (id: string, owner: string | undefined) => ChatRow;
     line: (text: string | null | undefined, max?: number) => string;
   }) {
@@ -220,10 +222,10 @@ export function durableRegistry({ statement, tx, row, project, work, activeCoord
         statement("UPDATE chats SET activity='interrupted',updated=MAX(updated+1,?) WHERE id=?").run(now(), worker);
       });
     },
-    project(worker: string, view: WorkerView, pid: number) {
+    project(worker: string, view: WorkerView, pid: number, settled?: Handback) {
       tx(() => {
         const r = table(worker);
-        if (!r) return;
+        if (!r || view.rev === 0) return;
         for (const { id, state, note } of view.handbacks) {
           const text = line(note, 1500);
           const saved = statement("INSERT OR IGNORE INTO durable_handbacks VALUES(?,?,?,?)").run(id, worker, state, text);
@@ -242,17 +244,33 @@ export function durableRegistry({ statement, tx, row, project, work, activeCoord
             : reviewing ? `Coordinator reviewing: ${question.name}` : `Approval required: ${question.name}${decision ? ` · ${line(decision.reason, 150)}` : ""}`
           : view.paused ? "The Durable host restarted. Recover explicitly."
           : view.failure && view.failure !== "aborted" ? `Run interrupted: ${view.failure}.` : null;
-        if (view.rev === 0) return;
-        if (r.status === status && r.question === (question?.id ?? null) && r.detail === detail && r.host_pid === pid) return;
-        statement("UPDATE durable_workers SET status=?,question=?,detail=?,host_pid=? WHERE worker=?")
-          .run(status, question?.id ?? null, detail, pid, worker);
-        statement("UPDATE chats SET activity=?, updated=MAX(updated+1, ?) WHERE id=?")
-          .run(status === "idle" || status === "needs-you" ? "idle" : status, now(), worker);
+        if (r.status !== status || r.question !== (question?.id ?? null) || r.detail !== detail || r.host_pid !== pid) {
+          statement("UPDATE durable_workers SET status=?,question=?,detail=?,host_pid=? WHERE worker=?")
+            .run(status, question?.id ?? null, detail, pid, worker);
+          statement("UPDATE chats SET activity=?, updated=MAX(updated+1, ?) WHERE id=?")
+            .run(status === "idle" || status === "needs-you" ? "idle" : status, now(), worker);
+        }
+        const scope = JSON.parse(r.scope) as WorkerScope;
+        const chat = row(worker)!;
+        let source: InboxSource | undefined;
+        if (!scope.research && chat.parent === scope.parent && chat.project === scope.project && chat.task === scope.task) {
+          if (status === "needs-you" && question && !question.decision && question.createdAt !== undefined &&
+              question.run === view.run && question.deadline > now() && !["allowed", "denied"].includes(decision?.state ?? "")) {
+            source = { kind: question.kind === "question" ? "question" : "approval", source: question.id,
+              sourceTask: String(question.task), run: question.run, at: question.createdAt, deadline: question.deadline };
+          } else if (status === "idle" && !view.failure && settled?.submission && settled.createdAt !== undefined &&
+              settled.state !== "clear" && chat.report_id === settled.id) {
+            source = { kind: "durable-result", source: settled.id, run: settled.run, at: settled.createdAt };
+          }
+        }
+        inbox.setCurrent(chat, source);
       });
     },
-    reports(parent: string) {
+    reports(parent: string, seen: readonly string[] = [], limit = -1) {
       return statement<DurableReport>(`SELECT d.id AS report, d.worker AS chat, c.title, d.state, d.note FROM durable_handbacks d
-        JOIN chats c ON c.id=d.worker WHERE c.parent=? AND d.state IN ('ready','done') ORDER BY d.rowid`).all(parent).map(row => ({ ...row }));
+        JOIN chats c ON c.id=d.worker WHERE c.parent=? AND d.state IN ('ready','done')
+          AND d.id NOT IN (SELECT value FROM json_each(?)) ORDER BY d.rowid LIMIT ?`)
+        .all(parent, JSON.stringify(seen), limit).map(row => ({ ...row }));
     },
   };
 }

@@ -12,8 +12,10 @@ board. The browser dashboard only serves the board from the local host.
 Set `PI_PROJECTS_DIR` to an **absolute, private local directory** to use a
 separate board. Use the same directory for every Pi process, dashboard and
 worker host for that board. The registry stores tasks, library entries, chat
-links, Rex home IDs, approved intents, receipts, reports and handoffs. Do not
-share live SQLite files across hosts or use a synced folder.
+links, Rex home IDs, approved intents, receipts, reports, worker inbox events
+and handoffs. Do not share live SQLite files across hosts or use a synced
+folder. The empty `coordinator-inbox.changed` file is a local wake hint, not
+part of the database; you do not need to back it up.
 
 Projects refuses registries in a legacy or unrelated SQLite format rather
 than converting them. Leave a rejected file intact and use a supported
@@ -65,8 +67,8 @@ For a live browser view, see [the dashboard guide](dashboard.md).
 
 In a test project, dispatch a worker and close the coordinator without
 archiving. Confirm its handback and task link appear on the board. Reopen the
-coordinator and check that the worker result is available on the next user
-turn; reopening alone does not start a turn. **Enter** on the worker opens the
+coordinator and check that it brings in the pending result when ready.
+Nothing automatically opened it while it was closed. **Enter** on the worker opens the
 same saved conversation without resending a brief or repeating an effect.
 
 See [the test commands](workers.md#test) for disposable provider, Rex and

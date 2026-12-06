@@ -100,7 +100,7 @@ try {
   assert.equal(host.endsWith(".js") && client.endsWith(".js"), true);
   const workerManifest = packs.get("@rwjblue/pi-projects-worker").manifest;
   assert.deepEqual(Object.keys(workerManifest.exports), ["./registry", "./durable-protocol", "./work", "./handoffs",
-    "./completions", "./installation", "./host", "./client"]);
+    "./installation", "./host", "./client"]);
   for (const [name, target] of Object.entries(workerManifest.exports)) {
     assert.equal(target.types, target.default.replace(/\.js$/, ".d.ts"));
     assert.equal(resolvePackage(workerManifest.name + name.slice(1)), join(dirname(host), target.default));

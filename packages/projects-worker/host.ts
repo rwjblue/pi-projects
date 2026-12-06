@@ -40,7 +40,14 @@ export async function startHost(file: string,
   const peers = new Set<Socket>();
   const inFlight = new Set<Promise<unknown>>();
   const reviewAbort = new AbortController();
-  let reviewing = false;
+  let reviewing = false, reviewRevision = 0;
+  const lanes = new Map<string, Promise<unknown>>();
+  const projected = new Map<string, { key: string; reports: number }>();
+  function inLane<T>(worker: string, operation: () => Promise<T>) {
+    const work = (lanes.get(worker) ?? Promise.resolve()).then(operation, operation);
+    lanes.set(worker, work);
+    return work.finally(() => { if (lanes.get(worker) === work) lanes.delete(worker); });
+  }
   async function close() {
     stopping = true;
     reviewAbort.abort();
@@ -78,24 +85,40 @@ export async function startHost(file: string,
     const saved = store.durable.intent(id);
     if (!saved) throw new Error("No approved intent for that ID.");
     const { worker, kind } = saved.command;
-    let w = await get(worker);
-    const seen = await w?.receipt(id);
-    if (seen) {
-      store.durable.record(id, seen);
-      return seen; // Never resumes merely because a reply was lost.
-    }
-    const { command, scope } = store.durable.admit(id);
-    w ??= await get(worker, kind === "dispatch");
-    if (!w) throw new Error("Dispatch must be admitted before interacting with a worker.");
-    const record = async (receipt: CommandReceipt) => {
-      await admissionBoundary?.(command, receipt);
-      store.durable.record(id, receipt);
-    };
-    const researchDispatch = kind === "dispatch" && scope.research !== undefined;
-    const receipt = await w.submit(command, () => store.durable.admit(id), researchDispatch ? record : undefined);
-    if (!researchDispatch) await record(receipt);
-    store.durable.project(worker, await w.inspect(), process.pid);
-    return receipt;
+    return inLane(worker, async () => {
+      let w = await get(worker);
+      const seen = await w?.receipt(id);
+      if (seen) {
+        store.durable.record(id, seen);
+        return seen; // Never resumes merely because a reply was lost.
+      }
+      const { command, scope } = store.durable.admit(id);
+      w ??= await get(worker, kind === "dispatch");
+      if (!w) throw new Error("Dispatch must be admitted before interacting with a worker.");
+      const record = async (receipt: CommandReceipt) => {
+        await admissionBoundary?.(command, receipt);
+        store.durable.record(id, receipt);
+      };
+      const researchDispatch = kind === "dispatch" && scope.research !== undefined;
+      const receipt = await w.submit(command, () => store.durable.admit(id), researchDispatch ? record : undefined);
+      if (!researchDispatch) await record(receipt);
+      await projectWorker(worker, w);
+      return receipt;
+    });
+  }
+  // Both pump and apply take the same lane before inspecting. A model can
+  // keep streaming, but an older snapshot can't commit after a newer one.
+  async function projectWorker(worker: string, w: Worker) {
+    const view = await w.inspect();
+    if (view.rev === 0) { store.durable.expireDispatch(worker); return; }
+    const key = JSON.stringify([view.rev, view.run, view.question?.id, view.effect?.question,
+      view.stopping, view.paused, view.failure, view.question?.kind === "permission" ? reviewRevision : null]);
+    const previous = projected.get(worker);
+    if (previous?.key === key) return;
+    startReview(worker, view, w);
+    const settled = await w.settledHandback(view);
+    store.durable.project(worker, { ...view, handbacks: view.handbacks.slice(previous?.reports ?? 0) }, process.pid, settled);
+    projected.set(worker, { key, reports: view.handbacks.length });
   }
   function startReview(worker: string, view: WorkerView, w: Worker) {
     if (reviewing || stopping) return;
@@ -127,6 +150,7 @@ export async function startHost(file: string,
     void work.catch(() => onError("Could not record coordinator review outcome.")).finally(() => {
       inFlight.delete(work);
       reviewing = false;
+      reviewRevision++; // Project a still-parked escalation even if WorkerView didn't change.
     });
   }
   async function request(data: WorkerRequest & { v: number }): Promise<WorkerResponses[keyof WorkerResponses]> {
@@ -186,16 +210,14 @@ export async function startHost(file: string,
     // never creates a worker, and recovered Harnesses open paused.
     const pump = async () => {
       for (const { scope } of store.durable.list()) {
+        if (lanes.has(scope.id)) continue; // An apply is in flight; don't stall other workers.
         try {
-          const w = await get(scope.id);
-          if (!w) { store.durable.expireDispatch(scope.id); continue; }
-          await w.tick();
-          const view = await w.inspect();
-          if (view.rev === 0) store.durable.expireDispatch(scope.id);
-          else {
-            startReview(scope.id, view, w);
-            store.durable.project(scope.id, view, process.pid);
-          }
+          await inLane(scope.id, async () => {
+            const w = await get(scope.id);
+            if (!w) { store.durable.expireDispatch(scope.id); return; }
+            await w.tick();
+            await projectWorker(scope.id, w);
+          });
         } catch (err) { onError(`Could not project worker ${scope.id}: ${(err as Error).message}`); }
       }
     };
