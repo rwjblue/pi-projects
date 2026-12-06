@@ -28,9 +28,12 @@ Example syntax:
 CI checks for a PR link on each bullet. Review the wording and check that
 the links point to the PRs that made the change.
 
-1. From a clean checkout, with Node 24 (at least 24.15) and npm 12.2.3, run
-   `npm run release:prepare -- X.Y.Z`. This moves Unreleased into a dated
-   entry, updates the compare links, and updates the package versions, exact worker pin,
+1. From a clean checkout, run `mise install --locked`, then
+   `mise exec -- npm run release:prepare -- X.Y.Z`. Use the default
+   [mise toolchain](mise.toml) and its bundled npm; the Node 22 environment
+   is for compatibility testing only.
+   It moves Unreleased into a dated entry, updates the compare links, and
+   updates the package versions, exact worker pin,
    and lockfile. Use a stable SemVer version. Review the wording; edit the
    generated date if the release shifts to another day.
 2. Open a PR for the changelog and version bump. Merge after CI passes.

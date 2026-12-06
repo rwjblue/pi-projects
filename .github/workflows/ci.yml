@@ -14,6 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # Keep these labels stable for required checks; mise pins the actual versions.
         include:
           - { os: ubuntu-latest, node: '22.19.0', pi: '1.7.0' }
           - { os: macos-latest, node: '24', pi: '1.8.0' }
@@ -27,10 +28,11 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v6
-      - uses: actions/setup-node@v6
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
         with:
-          node-version: ${{ matrix.node }}
-          package-manager-cache: false
+          version: '2026.12.2'
+          cache: true
+          mise_env: ${{ matrix.node == '22.19.0' && 'node22' || '' }}
       - run: npm ci --ignore-scripts
       - run: npm run test:release
       - run: npm test --workspace @rwjblue/pi-projects
