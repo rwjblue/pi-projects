@@ -96,7 +96,8 @@ jobs:
             projects) name=rwjblue-pi-projects ;;
             *) exit 1 ;;
           esac
-          tarball="dist/$name-${RELEASE_TAG#v}.tgz"
+          # npm interprets a bare "dist/package.tgz" as a GitHub repository.
+          tarball="./dist/$name-${RELEASE_TAG#v}.tgz"
           test -f "$tarball"
           printf 'TARBALL=%s\n' "$tarball" >> "$GITHUB_ENV"
       - name: Stage via npm Trusted Publishing
