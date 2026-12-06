@@ -15,28 +15,26 @@ import { adoptCoordinator, createProjectHome, exposeBlock, focusProjectChat, typ
 import { coordinatorPlaybook, managementTools, registerCoordinator, workerPlaybook } from "./coordinator.ts";
 import { browseProjects, type ProjectView } from "./project-screen.ts";
 import { confirmedWorkerText, projectSnapshot } from "@rwjblue/pi-projects-worker/work";
-import { pendingReports } from "./inbox.ts";
+import { humanInbox, inboxType } from "./inbox.ts";
+import { attachInboxTrigger, guardInboxTurn } from "./inbox-trigger.ts";
 import { exactArguments, expect, uuid, workerRequest, type WorkerCommand } from "@rwjblue/pi-projects-worker/durable-protocol";
-import { handoffHeader, reportHeader, visibleHandoffs } from "./inbox-view.ts";
+import { visibleHandoffs } from "./inbox-view.ts";
 import { confirmDispatch } from "./dispatch-ui.ts";
 import { terminalText } from "./tui-parts.ts";
 import { browseHandoffs, confirmHandoff, type HandoffView } from "./handoffs-ui.ts";
 import { handoffLimit, type HandoffRequest } from "@rwjblue/pi-projects-worker/handoffs";
 import { chatTranscript, resumePath, savedTranscript } from "./resume.ts";
-import { createCompletionReview } from "./completion-review.ts";
-import type { CompletionCandidate } from "@rwjblue/pi-projects-worker/completions";
 
 type Registry = ReturnType<typeof openRegistry>;
 type Chat = NonNullable<ReturnType<Registry["get"]>>;
 
 const extension = fileURLToPath(import.meta.url);
 const boardEntry = fileURLToPath(new URL(`./board${extname(extension)}`, import.meta.url));
-const inboxType = "pi-project-inbox";
 const modelTools = [...managementTools, "project_report", "project_handoff"];
 const help = "/project new <slug> · create|join <slug> · close · reopen <slug> · library [slug]\n" +
   "/project coordinator [slug] · worker <title> · park · leave · split [all]\n" +
   "/project task <outcome> · accept|supersede <entry-id> · needs|done <note> · clear\n" +
-  "/project send <project> <message> · inbox · reply <id> <message> · notifications on|off\n" +
+  "/project send <project> <message> · inbox · reply <id> <message>\n" +
   "/project continue <worker-id> (from the coordinator in Rex)";
 
 export default function projects(pi: ExtensionAPI) {
@@ -45,8 +43,9 @@ export default function projects(pi: ExtensionAPI) {
   let id: string;
   let timer: ReturnType<typeof setInterval> | undefined;
   let turnFailed = false;
-  let completionTurn: { candidate?: CompletionCandidate | undefined; completed: boolean; receipt?: string | undefined } | undefined;
-  let uiPrompt = false;
+  let nativeTurn: { completed: boolean; receipt?: string | undefined } | undefined;
+  let inboxTrigger: ReturnType<typeof attachInboxTrigger> | undefined;
+  let uiPrompts = 0;
   let projectCommands = 0;
   let closeBoard: (() => void) | undefined;
   let browsing = false;
@@ -59,15 +58,22 @@ export default function projects(pi: ExtensionAPI) {
     return text ? new Text(terminalText(text), outputPad, 0) : { render: () => [], invalidate() {} };
   });
 
-  const receipts = (ctx: ExtensionContext) => ctx.sessionManager.getBranch().flatMap((entry) =>
-    entry.type === "custom_message" && entry.customType === inboxType
-      ? [entry.details as { reports?: string[]; handoffs?: string[] } | undefined] : []);
-  const completionReview = createCompletionReview({
-    busy: () => uiPrompt || browsing || composingHandoff || projectCommands > 0,
-    claim: () => db?.completions?.claim(id, owner),
-    current: (completion, ctx) => db?.completions?.current(id, owner, completion) === true &&
-      !receipts(ctx).some((r) => r?.reports?.includes(completion.receipt)),
-  });
+  guardInboxTurn(pi, () => inboxTrigger?.scope());
+  pi.on("input", (event, ctx) => inboxTrigger?.input(event, ctx));
+  pi.on("model_select", () => inboxTrigger?.quiet());
+
+  function startInbox(ctx: ExtensionContext) {
+    if (inboxTrigger || ctx.mode !== "tui" || !db) return;
+    const self = db.get(id);
+    const project = self?.project ? db.project(self.project) : undefined;
+    if (project?.coordinator !== id || project.archivedAt !== null) return;
+    if (!db.inbox) {
+      ctx.ui.notify("Pi kept an older Projects registry. Quit Pi and resume to enable worker updates.", "warning");
+      return;
+    }
+    inboxTrigger = attachInboxTrigger(pi, { store: db, id, owner, ctx,
+      blocked: () => uiPrompts > 0 || browsing || composingHandoff || projectCommands > 0 });
+  }
 
   function status(ctx: ExtensionContext) {
     if (ctx.mode !== "tui" || !db) return;
@@ -121,25 +127,27 @@ export default function projects(pi: ExtensionAPI) {
     }
     expose(ctx);
     status(ctx);
+    startInbox(ctx);
     timer = setInterval(() => {
       try { db?.heartbeat(id, owner); status(ctx); }
       catch (err) { ctx.ui.setStatus("projects", `Projects offline: ${line(String(err))}`); }
-      void completionReview.poll(ctx);
+      inboxTrigger?.heartbeat();
     }, 5_000);
     timer.unref();
 
     if (requested) delete process.env.PI_PROJECTS_LAUNCH; // /reload reattaches, it does not launch again.
   });
 
-  pi.on("session_shutdown", (event) => {
-    completionReview.cancel();
-    completionTurn = undefined;
+  pi.on("session_shutdown", () => {
+    inboxTrigger?.close();
+    inboxTrigger = undefined;
+    nativeTurn = undefined;
     closeBoard?.();
     if (timer) clearInterval(timer);
     void dashboard?.then((server) => server.close()).catch(() => {});
     dashboard = undefined;
     if (!db) return;
-    try { db.release(id, owner, { keepCompletions: event.reason === "reload" }); }
+    try { db.release(id, owner); }
     finally { db.close(); db = undefined; }
   });
   pi.on("session_info_changed", (event, ctx) => {
@@ -147,7 +155,8 @@ export default function projects(pi: ExtensionAPI) {
   });
   pi.on("before_agent_start", (event, ctx) => {
     turnFailed = false;
-    completionTurn = { completed: false };
+    nativeTurn = { completed: false };
+    const update = inboxTrigger?.beforeStart(event, ctx);
     db?.activity(id, owner, "working");
     status(ctx);
     const self = db?.get(id);
@@ -158,61 +167,40 @@ export default function projects(pi: ExtensionAPI) {
     if (self.project) {
       event.systemPromptOptions.sections["pi-project"] = coordinator ? coordinatorPlaybook : workerPlaybook;
     }
-    if (event.messageType !== "user") return;
-    const seen = receipts(ctx);
-    const delivered = new Set(seen.flatMap(r => r?.reports ?? []));
-    const reports = coordinator && self.project ? [
-      ...db.durable.reports(id).filter(r => !delivered.has(r.report)),
-      ...pendingReports(db.list(self.project).filter(r => !r.durable), id, [...delivered]),
-    ].slice(0, 8) : [];
-    const handoffs = db.handoffs.pending(id, owner, seen.flatMap((r) => r?.handoffs ?? []))
-      .map(({ id, senderTitle, senderProject, note, replyTo }) => ({ id, from: senderTitle, project: senderProject, note, replyTo }));
-    const content = [
-      ...(reports.length ? [reportHeader + JSON.stringify(reports, null, 2)] : []),
-      ...(handoffs.length ? [handoffHeader + JSON.stringify(handoffs, null, 2)] : []),
-    ];
-    if (content.length) return { message: {
-      customType: inboxType,
-      content: content.join("\n\n"),
-      details: { reports: reports.map((r) => r.report), handoffs: handoffs.map((h) => h.id) },
-      display: handoffs.length > 0,
-    } };
+    return event.messageType === "user" ? humanInbox(db, id, owner, ctx, coordinator ? project.name : undefined) : update;
   });
   pi.on("agent_start", () => {
-    if (completionTurn) completionTurn = { completed: false };
+    if (nativeTurn) nativeTurn = { completed: false };
   });
   pi.on("message_start", ({ message }) => {
-    if (completionTurn && (message.role === "user" || message.role === "custom")) {
-      completionTurn.receipt = undefined;
-      completionTurn.candidate = undefined;
-    }
+    if (nativeTurn && (message.role === "user" || message.role === "custom")) nativeTurn.receipt = undefined;
   });
   pi.on("tool_execution_end", (event) => {
-    // Errors or more work after the report require a new final handback.
-    // Earlier errors do not prevent a subsequent explicit handback.
-    if (!completionTurn) return;
-    if (event.isError || event.toolName !== "project_report") completionTurn.receipt = undefined;
-    if (event.isError) completionTurn.candidate = undefined;
+    // Errors or more work after a report require a new final handback.
+    if (nativeTurn && (event.isError || event.toolName !== "project_report")) nativeTurn.receipt = undefined;
   });
   pi.on("agent_before_settle", (event) => {
     turnFailed = event.outcome !== "completed";
-    if (completionTurn) completionTurn.completed = !turnFailed;
+    if (nativeTurn) nativeTurn.completed = !turnFailed;
   });
   pi.on("agent_settled", (event, ctx) => {
-    const turn = completionTurn;
-    completionTurn = undefined;
-    db?.activity(id, owner, event.aborted || turnFailed ? "interrupted" : "ready");
-    if (!event.aborted && turn?.completed && turn.candidate) {
-      try { db?.completions?.publish(id, owner, turn.candidate); }
-      catch { /* The report is saved even if completion review storage fails. */ }
-    }
+    const turn = nativeTurn;
+    nativeTurn = undefined;
+    inboxTrigger?.settled(event.aborted);
+    const leaf = turn?.receipt && ctx.sessionManager.getLeafId();
+    if (!event.aborted && turn?.completed && turn.receipt && leaf && db?.settleNative) db.settleNative(id, owner, turn.receipt, leaf);
+    else db?.activity(id, owner, event.aborted || turnFailed ? "interrupted" : "ready");
     status(ctx);
   });
   pi.on("ui_prompt_start", (event) => {
-    uiPrompt = true;
+    uiPrompts++;
     if (!browsing || event.kind !== "custom") db?.prompt(id, owner, event.title || "Pi is waiting for input");
   });
-  pi.on("ui_prompt_end", () => { uiPrompt = false; db?.prompt(id, owner, null); });
+  pi.on("ui_prompt_end", () => {
+    uiPrompts = Math.max(0, uiPrompts - 1);
+    if (!uiPrompts) db?.prompt(id, owner, null);
+    inboxTrigger?.quiet();
+  });
 
   const rex = async (args: string[]): Promise<unknown> => {
     const result = await pi.exec("rex", ["--autostart=false", "--timeout", "4s", ...args], { timeout: 5000 });
@@ -416,28 +404,10 @@ export default function projects(pi: ExtensionAPI) {
   function closeProject(ctx: ExtensionCommandContext) {
     if (!ctx.isIdle() || ctx.hasPendingMessages()) throw new Error("Wait for the coordinator to finish before closing.");
     const name = requireStore().closeProject(id, owner);
-    completionReview.cancel();
+    inboxTrigger?.close();
+    inboxTrigger = undefined;
     ctx.ui.notify(`Archived ${name}. View it with /projects ${name} or reactivate with /project reopen ${name}.`, "info");
     ctx.shutdown();
-  }
-
-  async function setNotifications(value: string, ctx: ExtensionCommandContext) {
-    if (value !== "on" && value !== "off") throw new Error("Use /project notifications on|off.");
-    if (ctx.mode !== "tui") throw new Error("Change notifications in the coordinator's Pi terminal.");
-    const store = requireStore();
-    // Pi can reload this command while retaining an older native registry.ts.
-    const completions = store.completions;
-    if (!completions) throw new Error("Pi kept an older Projects registry. Quit Pi and resume this chat to finish the upgrade.");
-    const enabled = completions.setting(id, owner);
-    if (value === "on" && !enabled) {
-      const approved = await ctx.ui.confirm("Enable project completion reviews?",
-        "Future worker handbacks and their task outcomes can be sent to this coordinator's selected model while idle. " +
-        "Reviews cannot run tools or start a chat turn.");
-      if (approved !== true || db !== store) return;
-    }
-    completions.set(id, owner, value === "on");
-    if (value === "off") completionReview.cancel();
-    ctx.ui.notify(`Project completion reviews ${value === "on" ? "enabled" : "disabled"}.`, "info");
   }
 
   async function launchWorker(title: string, ctx: ExtensionCommandContext, task?: string) {
@@ -533,6 +503,7 @@ export default function projects(pi: ExtensionAPI) {
   });
   const workerDecisions = registerCoordinator(pi, {
     current: () => ({ store: requireStore(), id, owner }),
+    inboxScope: () => inboxTrigger?.scope(),
     approve: (ctx, preview, signal) => confirmHandoff(ctx, preview, signal, (close) => { closeBoard = close; }),
     approveDispatch: (ctx, preview, signal) => confirmDispatch(ctx, preview, signal, (close) => { closeBoard = close; }),
   });
@@ -545,13 +516,11 @@ export default function projects(pi: ExtensionAPI) {
     }),
     async execute(_key, { state, note }, signal, _update, ctx) {
       if (signal?.aborted) throw new Error("Report cancelled.");
-      let receipt: string | undefined;
-      const candidate = requireStore().report(id, owner, state === "clear" ? null : state, note,
-        { handback: Boolean(completionTurn), priorHandback: completionTurn?.candidate,
-          savedReport: (reportId) => { receipt = reportId ?? undefined; } });
-      if (completionTurn) Object.assign(completionTurn, { candidate, receipt });
+      const store = requireStore();
+      const receipt = store.report(id, owner, state === "clear" ? null : state, note) ?? undefined;
+      if (nativeTurn) nativeTurn.receipt = store.get(id)?.parent && (state === "ready" || state === "done") ? receipt : undefined;
       status(ctx);
-      return { ...result("Saved to Projects; no other chat was prompted."), details: { receipt } };
+      return { ...result("Saved to Projects."), details: { receipt } };
     },
   });
 
@@ -559,9 +528,7 @@ export default function projects(pi: ExtensionAPI) {
     description: "Start, reopen, or close a project; open its library, coordinator, or workers",
     getArgumentCompletions(prefix) {
       const actions = ["new", "create", "join", "close", "reopen", "library", "coordinator", "worker",
-        "park", "leave", "split", "task", "accept", "supersede", "needs", "done", "clear", "continue", "receipt", "deliver", "send", "inbox", "reply", "notifications"];
-      if (prefix.startsWith("notifications ")) return ["notifications on", "notifications off"]
-        .filter((action) => action.startsWith(prefix)).map((action) => ({ value: action, label: action }));
+        "park", "leave", "split", "task", "accept", "supersede", "needs", "done", "clear", "continue", "receipt", "deliver", "send", "inbox", "reply"];
       const [, action, name] = /^(join|reopen|library|coordinator)\s+([^\s]*)$/.exec(prefix) ?? [];
       if (action) return db?.work.projects()
         .filter((project) => project.name.startsWith(name!) && (action === "library" ||
@@ -601,7 +568,6 @@ export default function projects(pi: ExtensionAPI) {
             ctx.ui.notify(`${result.kind}: ${result.state}`, "info");
             return;
           }
-          case "notifications": await setNotifications(value, ctx); return;
           case "inbox": await showHandoffs(ctx); return;
           case "send":
           case "reply": {
@@ -626,6 +592,7 @@ export default function projects(pi: ExtensionAPI) {
             if (store.reopenProject(value)) {
               expose(ctx);
               status(ctx);
+              startInbox(ctx);
               ctx.ui.notify(`Reopened ${value}.`, "info");
             }
             await goHome(value, ctx);
@@ -646,6 +613,7 @@ export default function projects(pi: ExtensionAPI) {
             store.attach(value, id, action === "create");
             expose(ctx);
             status(ctx);
+            startInbox(ctx);
             if (action === "create" && ctx.mode === "tui" && process.env.REX_BLOCK) {
               try { await goHome(value, ctx); }
               catch (err) { throw new Error(`Project saved. Run /project coordinator to retry the Rex layout. ${String(err)}`); }
@@ -707,7 +675,7 @@ export default function projects(pi: ExtensionAPI) {
         status(ctx);
         ctx.ui.notify(`Projects: ${action} saved.`, "info");
       } catch (err) { ctx.ui.notify(line(String(err), 350), "error"); }
-      finally { projectCommands--; }
+      finally { projectCommands--; inboxTrigger?.quiet(); }
     },
   });
 
@@ -719,6 +687,7 @@ export default function projects(pi: ExtensionAPI) {
     },
     async handler(args, ctx) {
       if (ctx.mode !== "tui") return;
+      projectCommands++;
       try {
         const store = requireStore();
         const chat = id;
@@ -797,6 +766,7 @@ export default function projects(pi: ExtensionAPI) {
           } catch (err) { message = line(String(err), 350); }
         }
       } catch (err) { ctx.ui.notify(line(String(err), 350), "error"); }
+      finally { projectCommands--; inboxTrigger?.quiet(); }
     },
   });
 }

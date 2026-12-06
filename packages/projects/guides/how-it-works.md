@@ -42,11 +42,12 @@ authorized. A blocked worker can report a concrete question even when its
 tab is hidden. **Ready to read** is chat activity; **Done** is an explicit
 task update with verification.
 
-Reports appear on the board without starting another coordinator turn.
-On your next prompt, the coordinator gets unseen reports as model context,
-not as chat output. Read the originals in `/projects`. The coordinator can
-help you decide what to do about blockers and, with approval, send your
-answer to the same worker without opening its tab.
+Read original reports and blockers in `/projects`. An attached coordinator
+can respond to new results and actionable blockers in an
+[automatic update turn](dashboard.md#automatic-worker-updates). The board
+and your next prompt still work when the coordinator can't process an update.
+With exact approval, the coordinator can send your answer to the same worker
+without opening its tab.
 
 Ask the coordinator to distill a result, position, or design into the
 **Library**. Entries can link to the task and to a full document in a repo.

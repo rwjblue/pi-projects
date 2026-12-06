@@ -32,7 +32,8 @@ first delegate work or open a worker.
 2. Give it an outcome: “Verify the preview rollout. Have two workers check
    staging and builds independently, then summarize what still needs a
    decision.” The coordinator tracks the task and dispatches named workers
-   without opening tabs.
+   without opening tabs. An idle coordinator responds to new worker results
+   and decisions that need you in its own chat.
 3. Run `/projects` for the attention inbox. Press **b** for blockers, **r**
    for results, or **Space** for details. Wider panes show a passive preview.
    **2** is Tasks, **3** is Library, **Tab** picks a project, and **m** lists

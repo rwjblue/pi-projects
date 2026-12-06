@@ -59,6 +59,36 @@ test("a steer expires at a final answer; stale Stop cannot touch an explicit fol
   } finally { first.resolve(say("Done")); next.resolve(say("Done")); }
 });
 
+test("a report is wake-eligible only after its exact submission completes, and only while current", { timeout: 5000 }, async t => {
+  const blocked = Promise.withResolvers();
+  const report = (state, note) => call("project_report", { state, note });
+  const { worker, command, dispatch, until } = await fixture(t, "read-only", [
+    report("ready", "Written before Stop"), (_ctx, { signal }) => {
+      if (signal.aborted) return say("Cancelled");
+      signal.addEventListener("abort", () => blocked.resolve(say("Cancelled")), { once: true });
+      return blocked.promise;
+    },
+    report("done", "Successful handback"), say("Settled"),
+    say("Newer run with no report"),
+    report("clear", "Cleared"), say("Settled"),
+  ]);
+  try {
+    await dispatch();
+    const active = await until(s => s.handbacks.length === 1 && s.run);
+    assert.equal(await worker.settledHandback(active), undefined);
+    await worker.submit(await command("stop"));
+    assert.equal(await worker.settledHandback(await until(s => !s.run)), undefined);
+    blocked.resolve(say("Cancelled"));
+    await worker.submit(await command("send", { text: "Try again" }));
+    const done = await until(s => s.handbacks.length === 2 && !s.run);
+    assert.equal((await worker.settledHandback(done)).note, "Successful handback");
+    await worker.submit(await command("send", { text: "Supersede" }));
+    assert.equal(await worker.settledHandback(await until(s => !s.run)), undefined);
+    await worker.submit(await command("send", { text: "Clear" }));
+    assert.equal(await worker.settledHandback(await until(s => s.handbacks.length === 3 && !s.run)), undefined);
+  } finally { blocked.resolve(say("Cancelled")); }
+});
+
 test("parked question, exact writability approval and denial, steer at tool boundary", async t => {
   let toolContext;
   const { worker, command, dispatch, until, cwd } = await fixture(t, "normal", [
@@ -86,6 +116,7 @@ test("parked question, exact writability approval and denial, steer at tool boun
   await worker.submit(await command("decide", { allow: false }));
   const done = await until(s => !s.run && s.handbacks.length === 1);
   assert.equal(done.handbacks[0].note, "Checked scratch files.");
+  assert.deepEqual(await worker.settledHandback(done), done.handbacks[0]);
   assert.equal((await worker.receipt(steer.id)).state, "applied");
   assert.equal(await readFile(join(cwd, "allowed.txt"), "utf8"), "approved");
   await assert.rejects(readFile(join(cwd, "denied.txt")), /ENOENT/);

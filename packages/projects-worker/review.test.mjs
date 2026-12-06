@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxProvider, fauxAssistantMessage as say, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
@@ -62,6 +63,7 @@ async function fixture(t, responses, mode = "reviewed", tools = ["write"]) {
     assert.fail(JSON.stringify({ board: board(), view: await inspect(), calls: faux.state.callCount }));
   };
   return { cwd, board, inspect, start, stopHost, dispatch, detach, manual, until,
+    pending: () => store.inbox.hasPending(parent), updates: () => store.inbox.read(parent, owner, []),
     advance: ms => { offset += ms; }, calls: () => faux.state.callCount };
 }
 
@@ -78,7 +80,7 @@ test("only an exact permission wakes tool-free review; detached coordinator and 
   await fx.dispatch();
   fx.detach();
   first.resolve(call("bash", { command: "printf 'once\\n' >> effect.txt" }));
-  const row = await fx.until(() => fx.board().state === "ready" && fx.board());
+  const row = await fx.until(() => fx.pending() && fx.board().state === "ready" && fx.board());
   assert.equal(row.decision.state, "allowed");
   assert.equal(row.decision.reason, "Fixture says allow.");
   assert.equal(readFileSync(join(fx.cwd, "effect.txt"), "utf8"), "once\n");
@@ -90,6 +92,14 @@ test("only an exact permission wakes tool-free review; detached coordinator and 
   assert.doesNotMatch(JSON.stringify(completion), /permission reviewer|Fixture says allow/);
   assert.equal(existsSync(join(fx.cwd, "coordinator.jsonl")), false);
   assert.equal(fx.calls(), 4);
+  let inboxWrites = 0;
+  const prepare = DatabaseSync.prototype.prepare;
+  t.mock.method(DatabaseSync.prototype, "prepare", function (sql) {
+    if (/^(UPDATE|INSERT INTO) coordinator_inbox/.test(sql)) inboxWrites++;
+    return prepare.call(this, sql);
+  });
+  await delay(520); // Several 150 ms pump ticks with an unchanged, detached worker.
+  assert.equal(inboxWrites, 0);
 });
 
 for (const scenario of ["deny", "escalate", "invalid"]) test(`${scenario} does not execute the parked action`, async t => {
@@ -98,11 +108,15 @@ for (const scenario of ["deny", "escalate", "invalid"]) test(`${scenario} does n
   if (scenario === "deny") {
     await fx.until(async () => fx.board().decision?.state === "denied" && !(await fx.inspect()).run);
     assert.equal(fx.calls(), 3);
+    assert.deepEqual(fx.updates(), [], "approved-grant decisions do not wake a second reviewer");
   } else {
     const row = await fx.until(() => fx.board().decision?.state === "escalated" && fx.board().state === "needs-you" && fx.board());
     assert.ok(row.reportId);
     assert.equal(fx.calls(), 2);
     assert.equal((await fx.inspect()).question.kind, "permission");
+    assert.deepEqual(fx.updates().map(r => [r.kind, r.report, r.note]), [
+      ["approval", row.reportId, `Approval required: write · ${row.decision.reason}`],
+    ]);
   }
   assert.equal(existsSync(join(fx.cwd, "never.txt")), false);
 });
@@ -112,7 +126,8 @@ test("manual denial fences a competing background allow for the same question", 
   const fx = await fixture(t, [write("never.txt", "bad"), () => reviewing.promise, say("Done")]);
   try {
     await fx.dispatch();
-    await fx.until(() => fx.calls() === 2);
+    await fx.until(() => fx.calls() === 2 && fx.board().decision?.state === "reviewing");
+    assert.equal(fx.pending(), false, "the existing granted review owns this question until escalation");
     const original = await fx.inspect();
     assert.equal((await fx.manual(original, false)).state, "applied");
     reviewing.resolve(verdict("allow"));

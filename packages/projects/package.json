@@ -36,7 +36,7 @@
     "dashboard/",
     "library.ts",
     "library-pane.ts",
-    "completion-review.ts",
+    "inbox-trigger.ts",
     "inbox.ts",
     "inbox-view.ts",
     "handoffs-ui.ts",

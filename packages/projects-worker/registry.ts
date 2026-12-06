@@ -10,7 +10,8 @@ import type { Authorization, ResearchGrant, ResearchTarget, WorkerMode, Workspac
 import { createHandoffs, handoffSchema } from "./handoffs.ts";
 import { createWork, workSchema } from "./work.ts";
 import { durableRegistry, durableSchema } from "./durable-registry.ts";
-import { createCompletions, completionSchema, type CompletionCandidate } from "./completions.ts";
+import { createCoordinatorInbox, inboxSchema, signalInbox } from "./coordinator-inbox.ts";
+export type { InboxUpdate } from "./coordinator-inbox.ts";
 import { canonical, validateAuthorization, validateResearch, researchTarget } from "./durable-protocol.ts";
 
 const LEASE_MS = 30_000;
@@ -117,8 +118,8 @@ export function openRegistry({ file = defaultFile(), now = Date.now, alive = liv
     );
     ${handoffSchema}
     ${workSchema}
-    ${completionSchema}
     ${durableSchema}
+    ${inboxSchema}
     `);
   } catch (err) { db.close(); throw err; }
   const statement = ((sql: string) => db.prepare(sql)) as Statement;
@@ -134,10 +135,15 @@ export function openRegistry({ file = defaultFile(), now = Date.now, alive = liv
   const row = (id: string) => statement<ChatRow>(`${selectChats} WHERE chats.id = ?`).get(id);
   const project = (name: string) => statement<Project>(`SELECT p.name, p.coordinator, a.archived_at AS archivedAt
     FROM projects p LEFT JOIN archived_projects a ON a.project=p.name WHERE p.name=?`).get(name);
+  let inboxChanged = false;
   function tx<T>(fn: () => T): T {
     db.exec("BEGIN IMMEDIATE");
-    try { const value = fn(); db.exec("COMMIT"); return value; }
+    inboxChanged = false;
+    let value: T;
+    try { value = fn(); db.exec("COMMIT"); }
     catch (err) { db.exec("ROLLBACK"); throw err; }
+    if (inboxChanged) signalInbox(file);
+    return value;
   }
 
   const isLive = (r: ChatRow) => Boolean(r.owner && now() - r.heartbeat! < LEASE_MS && alive(r.pid!));
@@ -167,7 +173,8 @@ export function openRegistry({ file = defaultFile(), now = Date.now, alive = liv
   }
 
   const work = createWork({ statement, tx, row, project, now, alive, chatState: (r) => view(r).state });
-  const completions = createCompletions({ statement, tx, row, project, now, isLive });
+  const inbox = createCoordinatorInbox({ file, statement, tx, row, project, now, isLive, alive,
+    changed: () => { inboxChanged = true; } });
   const intentStillOpen = (r: ChatRow | undefined) => project(r?.project ?? "")?.archivedAt == null;
   const fresh = (r: ChatRow | undefined) => r?.parent && r.request && !r.path && !r.owner && !r.report_id && r.activity === "queued";
   const launchPending = (r: ChatRow | undefined) => r?.launch_at != null && now() - r.launch_at < LAUNCH_MS;
@@ -180,7 +187,10 @@ export function openRegistry({ file = defaultFile(), now = Date.now, alive = liv
     }
     return r;
   }
-  const durable = durableRegistry({ statement, tx, row, project, work, activeCoordinator, now, line });
+  const durable = durableRegistry({ statement, tx, row, project, work, activeCoordinator, now, line, inbox });
+  const setActivity = (id: string, owner: string, state: State) =>
+    statement("UPDATE chats SET activity=?, prompt=NULL, heartbeat=?, updated=MAX(updated+1, ?) WHERE id=? AND owner=?")
+      .run(state, now(), now(), id, owner);
   function reserveWorkers(
     { parent, key, mode, task = null, cwd, model, thinkingLevel, workspace, authorization, research, target, taskRevision }: Reservation,
     workers: readonly WorkerBrief[], owner?: string, preview = false,
@@ -257,7 +267,7 @@ export function openRegistry({ file = defaultFile(), now = Date.now, alive = liv
     file,
     work,
     durable,
-    completions,
+    inbox,
     project,
     handoffs: createHandoffs({ statement, tx, row, project, now }),
     get(id: string) { const r = row(id); return r ? view(r) : undefined; },
@@ -275,10 +285,7 @@ export function openRegistry({ file = defaultFile(), now = Date.now, alive = liv
         if (launch && (!existing || existing.launch !== launch || !launchPending(existing) || !intentStillOpen(existing) ||
             (existing.path != null && existing.path !== path))) return false;
         if (!launch && launchPending(existing)) return false;
-        if (existing?.owner && existing.owner !== owner) {
-          if (alive(existing.pid!)) return false;
-          completions.discard(id, existing.owner);
-        }
+        if (existing?.owner && existing.owner !== owner && alive(existing.pid!)) return false;
         statement(`INSERT INTO chats(id, title, cwd, path, owner, pid, block, heartbeat, updated, launch)
           VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET
             owner=excluded.owner, pid=excluded.pid, block=excluded.block, path=excluded.path,
@@ -305,25 +312,29 @@ export function openRegistry({ file = defaultFile(), now = Date.now, alive = liv
       statement("UPDATE chats SET title=?, updated=MAX(updated+1, ?) WHERE id=? AND owner=?").run(line(title), now(), id, owner);
     },
     activity(id: string, owner: string, state: State) {
-      statement("UPDATE chats SET activity=?, prompt=NULL, heartbeat=?, updated=MAX(updated+1, ?) WHERE id=? AND owner=?")
-        .run(state, now(), now(), id, owner);
+      setActivity(id, owner, state);
+    },
+    settleNative(id: string, owner: string, receipt: string, run: string) {
+      tx(() => {
+        const chat = row(id);
+        if (!chat || chat.owner !== owner || !isLive(chat) || chat.durable_status || chat.activity !== "working") return;
+        setActivity(id, owner, "ready");
+        if (chat.report_id === receipt && (chat.report === "ready" || chat.report === "done")) {
+          inbox.setCurrent(chat, { kind: "native-result", source: receipt, run, at: now() });
+        }
+      });
     },
     prompt(id: string, owner: string, title: string | null) {
       const prompt = title === null ? null : line(title);
       statement("UPDATE chats SET prompt=?, updated=MAX(updated+1, ?) WHERE id=? AND owner=? AND prompt IS NOT ?")
         .run(prompt, now(), id, owner, prompt);
     },
-    release(id: string, owner: string, { keepCompletions = false } = {}) {
-      tx(() => {
-        const result = statement(`UPDATE chats SET owner=NULL, pid=NULL, block=NULL, prompt=NULL,
-          activity=CASE activity WHEN 'working' THEN 'interrupted' ELSE activity END, launch=NULL, updated=MAX(updated+1, ?)
-          WHERE id=? AND owner=?`).run(now(), id, owner);
-        if (result.changes && !keepCompletions) completions.discard(id, owner);
-      });
+    release(id: string, owner: string) {
+      statement(`UPDATE chats SET owner=NULL, pid=NULL, block=NULL, prompt=NULL,
+        activity=CASE activity WHEN 'working' THEN 'interrupted' ELSE activity END, launch=NULL, updated=MAX(updated+1, ?)
+        WHERE id=? AND owner=?`).run(now(), id, owner);
     },
-    report(id: string, owner: string, state: ReportState | null, note?: string, { handback = false, priorHandback, savedReport }: {
-      handback?: boolean; priorHandback?: CompletionCandidate | undefined; savedReport?: (receipt: string | null) => void;
-    } = {}) {
+    report(id: string, owner: string, state: ReportState | null, note?: string) {
       if (![null, "needs-you", "ready", "done"].includes(state)) throw new Error("Invalid report state.");
       const text = state ? line(note, 1500) : null;
       if (state && !text) throw new Error("Give the coordinator a question or result to return to.");
@@ -334,15 +345,9 @@ export function openRegistry({ file = defaultFile(), now = Date.now, alive = liv
         const saved = statement(`UPDATE chats SET report=?, report_id=?, note=?, updated=MAX(updated+1, ?),
           activity=CASE WHEN ? IS NOT NULL AND activity='interrupted' THEN 'idle' ELSE activity END
           WHERE id=? AND owner=?`).run(state, receipt, text, now(), state, id, owner);
-        if (saved.changes) savedReport?.(receipt);
-        if (!saved.changes || !receipt || !handback || (state !== "ready" && state !== "done")) return;
-        // Keep issuing normal report receipts. An identical repeat in the
-        // same run carries the pending handback forward, never a second one.
-        if (chat!.note === text && (chat!.report ?? "ready") === state) {
-          if (priorHandback && priorHandback.receipt === chat!.report_id) return { ...priorHandback, receipt };
-          return;
-        }
-        return completions.candidate(chat, receipt, state);
+        if (!saved.changes) return;
+        if (chat?.parent && !chat.durable_status) inbox.setCurrent(chat);
+        return receipt;
       });
     },
     seen(id: string, updated: number, reportId: string | null) {
@@ -386,7 +391,6 @@ export function openRegistry({ file = defaultFile(), now = Date.now, alive = liv
           activity=CASE activity WHEN 'queued' THEN 'interrupted' ELSE activity END,
           updated=MAX(updated+1, ?) WHERE project=? AND launch_at IS NOT NULL`).run(now(), record.name);
         statement("INSERT INTO archived_projects VALUES (?, ?)").run(record.name, now());
-        completions.archive(record.name);
         return record.name;
       });
     },
@@ -416,7 +420,9 @@ export function openRegistry({ file = defaultFile(), now = Date.now, alive = liv
         if (statement("SELECT 1 FROM projects WHERE coordinator=?").get(id)) {
           throw new Error("Cannot detach a project coordinator.");
         }
-        if (row(id)?.durable_status) throw new Error("Durable worker scope is fixed.");
+        const chat = row(id);
+        if (chat?.durable_status) throw new Error("Durable worker scope is fixed.");
+        if (chat) inbox.setCurrent(chat);
         statement("UPDATE chats SET project=NULL, parent=NULL, report=NULL, report_id=NULL, note=NULL, updated=MAX(updated+1, ?) WHERE id=?")
           .run(now(), id);
       });

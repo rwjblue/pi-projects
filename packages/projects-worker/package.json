@@ -21,7 +21,6 @@
     "./durable-protocol": "./durable-protocol.ts",
     "./work": "./work.ts",
     "./handoffs": "./handoffs.ts",
-    "./completions": "./completions.ts",
     "./installation": "./installation.ts",
     "./host": "./host.ts",
     "./client": "./client.ts"
@@ -31,7 +30,7 @@
     "durable-protocol.ts",
     "work.ts",
     "handoffs.ts",
-    "completions.ts",
+    "coordinator-inbox.ts",
     "installation.ts",
     "host.ts",
     "client.ts",

@@ -5,6 +5,12 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- Get a response from your coordinator when a worker finishes or needs a
+  decision, without asking it to check the board. A closed coordinator
+  catches up when you resume it. ([#8](https://github.com/rwjblue/pi-projects/pull/8))
+
 ## [0.2.0] - 2026-12-06
 
 ### Added
