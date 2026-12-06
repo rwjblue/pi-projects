@@ -5,6 +5,8 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-06
+
 ### Added
 
 - Get type checking and editor completions when importing the worker's
@@ -32,6 +34,7 @@ Versions follow [Semantic Versioning](https://semver.org/).
 - Use the board and manual chats on Windows. To delegate to local workers, run
   Pi on macOS or Linux. ([#1](https://github.com/rwjblue/pi-projects/pull/1))
 
-[unreleased]: https://github.com/rwjblue/pi-projects/compare/v0.1.1...HEAD
+[unreleased]: https://github.com/rwjblue/pi-projects/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/rwjblue/pi-projects/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/rwjblue/pi-projects/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/rwjblue/pi-projects/tree/v0.1.0
