@@ -1,0 +1,55 @@
+{
+  "name": "@rwjblue/pi-projects-worker",
+  "description": "Worker host and terminal client for Pi Projects",
+  "version": "0.1.0",
+  "type": "module",
+  "license": "MIT",
+  "publishConfig": {
+    "access": "public"
+  },
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/rwjblue/pi-projects.git",
+    "directory": "packages/projects-worker"
+  },
+  "exports": {
+    "./registry": "./registry.mjs",
+    "./durable-protocol": "./durable-protocol.mjs",
+    "./work": "./work.mjs",
+    "./handoffs": "./handoffs.mjs",
+    "./completions": "./completions.mjs",
+    "./installation": "./installation.mjs",
+    "./host": "./host.mjs",
+    "./client": "./client.mjs"
+  },
+  "files": [
+    "registry.mjs",
+    "durable-protocol.mjs",
+    "work.mjs",
+    "handoffs.mjs",
+    "completions.mjs",
+    "installation.mjs",
+    "host.mjs",
+    "client.mjs",
+    "durable-registry.mjs",
+    "worker.mjs",
+    "review.mjs",
+    "research.mjs",
+    "research-vm.mjs"
+  ],
+  "scripts": {
+    "test": "node --test \"*.test.mjs\""
+  },
+  "dependencies": {
+    "@earendil-works/chord": "1.8.0",
+    "@earendil-works/pi-ai": "1.8.0",
+    "@earendil-works/pi-codemode": "1.8.0",
+    "@earendil-works/pi-coding-agent": "1.8.0",
+    "@earendil-works/pi-durable": "1.8.0",
+    "@earendil-works/pi-schema": "1.8.0",
+    "@earendil-works/pi-tui": "1.8.0"
+  }
+}

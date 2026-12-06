@@ -1,0 +1,10 @@
+{
+  "name": "pi-projects-workspace",
+  "private": true,
+  "workspaces": ["packages/projects", "packages/projects-worker"],
+  "scripts": {
+    "test": "npm test --workspaces",
+    "test:package": "npm run test:package --workspace @rwjblue/pi-projects --"
+  },
+  "engines": { "node": ">=22.19.0" }
+}

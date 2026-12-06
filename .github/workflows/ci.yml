@@ -1,0 +1,40 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, node: '22.19.0', pi: '1.7.0' }
+          - { os: macos-latest, node: '24', pi: '1.8.0' }
+          - { os: windows-latest, node: '24', pi: '1.8.0' }
+    runs-on: ${{ matrix.os }}
+    env:
+      PI_CLI: .pi-cli/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js
+      PI_VERSION: ${{ matrix.pi }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: ${{ matrix.node }}
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts
+      - run: npm test --workspace @rwjblue/pi-projects
+      - if: runner.os != 'Windows'
+        run: npm test --workspace @rwjblue/pi-projects-worker
+      - run: npm install --prefix .pi-cli --ignore-scripts --no-package-lock "@earendil-works/pi-coding-agent@$PI_VERSION"
+      - run: node packages/projects/test/coordinator-resume-smoke.mjs "$PI_CLI"
+      - run: npm run test:package -- "$PI_CLI"

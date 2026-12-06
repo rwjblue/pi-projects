@@ -1,0 +1,111 @@
+name: npm release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Version tag pointing to the dispatched main commit (vX.Y.Z)
+        required: true
+      mode:
+        description: Validate only, or stage for npm approval
+        type: choice
+        options: [validate, stage]
+        default: validate
+      package:
+        description: Package to stage (approve the worker on npm first)
+        type: choice
+        options: [worker, projects]
+        default: worker
+      bootstrap:
+        description: Use the temporary first-release token instead of npm OIDC
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: npm-release
+  cancel-in-progress: false
+
+jobs:
+  ci:
+    if: github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/ci.yml
+
+  validate:
+    needs: ci
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - run: npm install --global npm@12.2.3 --ignore-scripts
+      - run: bash scripts/check-release.sh
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+          RELEASE_MODE: ${{ inputs.mode }}
+      - run: npm ci --ignore-scripts
+      - run: npm install --prefix .pi-cli --ignore-scripts --no-package-lock @earendil-works/pi-coding-agent@1.8.0
+      - run: npm run test:package -- .pi-cli/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js
+        env:
+          PI_PROJECTS_PACK_OUTPUT: dist
+      - name: Require the exact worker to be public before staging Projects
+        if: inputs.mode == 'stage' && inputs.package == 'projects'
+        run: |
+          version="$(node -p 'require("./packages/projects-worker/package.json").version')"
+          resolved="$(npm view --registry=https://registry.npmjs.org "@rwjblue/pi-projects-worker@$version" version)"
+          test "$resolved" = "$version"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-tarballs
+          path: dist/*.tgz
+          if-no-files-found: error
+
+  stage:
+    needs: validate
+    if: inputs.mode == 'stage' && github.ref == 'refs/heads/main' && github.ref_protected
+    runs-on: ubuntu-latest
+    environment: npm-release
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+      - run: npm install --global npm@12.2.3 --ignore-scripts
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-tarballs
+          path: dist
+      - name: Select a checked tarball
+        env:
+          TARGET: ${{ inputs.package }}
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          case "$TARGET" in
+            worker) name=rwjblue-pi-projects-worker ;;
+            projects) name=rwjblue-pi-projects ;;
+            *) exit 1 ;;
+          esac
+          tarball="dist/$name-${RELEASE_TAG#v}.tgz"
+          test -f "$tarball"
+          printf 'TARBALL=%s\n' "$tarball" >> "$GITHUB_ENV"
+      - name: Stage via npm Trusted Publishing
+        if: '!inputs.bootstrap'
+        run: npm stage publish "$TARBALL" --ignore-scripts --access public --provenance
+      - name: Stage first release with the bootstrap token
+        if: inputs.bootstrap
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_BOOTSTRAP_TOKEN }}
+        run: |
+          test -n "$NODE_AUTH_TOKEN"
+          npm stage publish "$TARBALL" --ignore-scripts --access public --provenance
