@@ -1,56 +1,74 @@
 # Release Pi Projects
 
-Only release with maintainer approval. Release Projects and its worker at the
-same version, always **worker first**. GitHub stages the verified tarball;
-it does not make it installable. A maintainer approves each stage on npm
-with 2FA.
+Push a protected version tag to publish. That tag is the release approval.
+The release workflow tests the tagged commit, checks the tarballs, publishes
+to npm with provenance, and creates a GitHub release from the changelog.
 
-1. With Node 24 (at least 24.15) and npm 12.2.3, set both package versions to
-   `X.Y.Z` and set Projects' dependency on `@rwjblue/pi-projects-worker`
-   to exactly `X.Y.Z` (no range). Run `npm install --package-lock-only --ignore-scripts`
-   at the root. Commit both manifests and the root lockfile. Run the
-   [workspace and packed Rex checks](README.md#develop).
-2. Merge via PR. Protect `main` and configure the GitHub `npm-release`
-   environment for that branch only with a required maintainer reviewer. For
-   each existing npm package configure [Trusted Publishing](https://docs.npmjs.com/trusted-publishers/)
-   for `rwjblue/pi-projects`, workflow `release.yml` and environment
-   `npm-release`. Allow staging only, not direct publishing or dist-tag
-   management.
-3. After approval, tag the main commit as `vX.Y.Z` and push the tag. While
-   that tag matches the tip, dispatch **npm release** from **main** with the
-   tag and `mode: validate`. Review the workflow's release tarballs. This
-   mode needs no npm credentials and does not stage anything.
-4. With separate approval, dispatch from the same commit with
-   `mode: stage`, `package: worker` and `bootstrap: false` (see below for
-   first releases). Approve the environment deployment. In an interactive
-   npm CLI session, find the matching stage with
-   `npm stage list @rwjblue/pi-projects-worker`. Inspect it with
-   `npm stage view <stage-id>` and check it against the workflow artifact;
-   then run `npm stage approve <stage-id>` with 2FA. Check that
-   `npm view @rwjblue/pi-projects-worker@X.Y.Z version` resolves from the public
-   registry and verify that release's provenance.
-5. Repeat with `package: projects`. The workflow verifies the worker's exact
-   version is available before it stages Projects. **To resume** after a
-   successful worker release, skip the worker dispatch and verify its version
-   and provenance. If Projects is already staged, inspect and approve the
-   existing stage instead of creating a second one. If `main` moved, don't
-   move the tag or substitute a different worker under the same version;
-   release the pair under a fresh lockstep version.
-6. Check both exact versions' [provenance](https://docs.npmjs.com/generating-provenance-statements/)
-   on npm: each source commit and workflow must match. Install only
-   `pi install npm:@rwjblue/pi-projects@X.Y.Z` in a clean disposable Pi
-   profile from the public registry and confirm the exact worker resolves.
-   Local loopback tests cannot prove registry provenance. Do not change
-   live settings until the released artifacts have been verified.
+## Prepare a release
 
-## First releases
+Add noteworthy changes to **Unreleased** in the [changelog](packages/projects/CHANGELOG.md).
+Write for someone who uses Projects, not someone reviewing the code.
+Start each bullet with what users can do now, what behaves differently, or
+what no longer goes wrong. If upgrading requires action, say who is affected
+and what they should do in that same bullet. Skip refactors and other
+internal changes with no user-visible effect.
 
-Check both names with `npm view <package> version --registry=https://registry.npmjs.org`.
-An unpublished name cannot have an npm trusted publisher yet. With separate
-approval, create a short-lived granular npm token with the narrowest write
-scope that can create the package under `@rwjblue`, **without** 2FA bypass.
-Store it as `NPM_BOOTSTRAP_TOKEN` only in the protected GitHub environment.
-Stage from that same workflow with `bootstrap: true`; it requests public
-access and provenance. Approve each stage interactively with 2FA, still
-worker first. Once the package exists, configure its stage-only trusted
-publisher. Remove the temporary secret and revoke its token when done.
+Use the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) headings
+Added, Changed, Deprecated, Removed, Fixed, and Security; omit empty headings.
+End each bullet with a full Markdown link to the PR that made the change,
+so the link works outside GitHub too. Add the link once the PR has a number.
+A single user-visible change can link to more than one PR.
+
+Example syntax:
+
+```markdown
+- Reopen a saved worker without starting a new conversation. ([#123](https://github.com/example/repo/pull/123))
+```
+
+CI checks for a PR link on each bullet. Review the wording and check that
+the links point to the PRs that made the change.
+
+1. From a clean checkout, with Node 24 (at least 24.15) and npm 12.2.3, run
+   `npm run release:prepare -- X.Y.Z`. This moves Unreleased into a dated
+   entry, updates the compare links, and updates the package versions, exact worker pin,
+   and lockfile. Use a stable SemVer version. Review the wording; edit the
+   generated date if the release shifts to another day.
+2. Open a PR for the changelog and version bump. Merge after CI passes.
+3. When ready to publish, tag the merged commit on `main` as `vX.Y.Z` and push
+   **just that tag**. For example, after fetching, check that `main@origin`
+   is your release commit, then run:
+
+   ```sh
+   jj tag set --revision main@origin vX.Y.Z
+   jj git push --remote origin --tag vX.Y.Z
+   ```
+
+   Check the **Release** workflow in Actions. It publishes the worker first, confirms its exact version and integrity are public, then publishes Projects.
+4. Verify [npm provenance](https://docs.npmjs.com/generating-provenance-statements/)
+   against the tag and test a clean public-registry install before changing
+   any live defaults. The GitHub release notes come from that version's
+   changelog entry; they aren't generated from commit subjects.
+
+## One-time setup after bootstrap
+
+- Protect `main`. For tags matching `v[0-9]*`, let the repository owner and
+  collaborators with write access create tags. These personal repositories
+  have no separate Maintain role; grant write access only to people trusted
+  to release. Keep a separate update/deletion ruleset with no bypass actors,
+  so release tags cannot be moved or deleted.
+- Restrict the GitHub `npm-release` environment to release tags only, not
+  branches, and remove its required reviewers. A maintainer's tag push
+  is the only approval. Keep the environment restriction: GitHub OIDC is
+  trusted only for this environment and this workflow.
+- In [npm Trusted Publishing](https://docs.npmjs.com/trusted-publishers/), configure
+  both packages for `rwjblue/pi-projects`, workflow `release.yml`,
+  environment `npm-release`. Enable **npm publish**; dist-tag management
+  is not needed. Keep npm's token access restricted and, once bootstrap
+  is done, revoke the token and remove `NPM_BOOTSTRAP_TOKEN`.
+
+## Retry safely
+
+Rerun the failed GitHub workflow on the **same tag**; never move the tag or
+try to replace a published version. The workflow skips an already published
+artifact only if its registry integrity matches the checked tarball. If the
+bytes differ, stop and investigate. If the worker is already public, a rerun will continue to Projects after verifying the worker.

@@ -1,7 +1,7 @@
 {
   "name": "@rwjblue/pi-projects-worker",
   "description": "Worker host and terminal client for Pi Projects",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "type": "module",
   "license": "MIT",
   "publishConfig": {

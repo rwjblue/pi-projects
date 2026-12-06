@@ -6,6 +6,7 @@ The worker host and Pi extension live here together and release in lockstep.
 
 - [Pi Projects extension and user guide](packages/projects/README.md)
 - [Worker runtime](packages/projects-worker/)
+- [Changelog](packages/projects/CHANGELOG.md)
 - [Release checklist](RELEASE.md)
 
 ## Develop
