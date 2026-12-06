@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import type { Chat, Registry, RegistryServices, State } from "./registry.ts";
+import type { Project } from "./storage.ts";
 
 export const workSchema = `
   CREATE TABLE IF NOT EXISTS project_tasks (
@@ -24,76 +26,80 @@ export const workSchema = `
   );
 `;
 
-export const taskStates = /** @type {const} */ (["planned", "in-flight", "blocked", "done"]);
-export const entryKinds = /** @type {const} */ (["summary", "position", "design"]);
-/** @typedef {{id:string, project:string, title:string, outcome:string, status:typeof taskStates[number],
- * owner:string, nextAction:string, verification:string|null, updated:number}} Task */
-/** @typedef {{id:string, project:string, task:string|null, title:string, kind:typeof entryKinds[number],
- * status:"draft"|"accepted"|"superseded", body:string, source:string|null, updated:number}} Entry */
-/** @typedef {{projects: {name:string, coordinator:string, archivedAt?:number|null}[], rows: import("./registry.mjs").Chat[], tasks: Task[], library: Entry[]}} Snapshot */
+export const taskStates = ["planned", "in-flight", "blocked", "done"] as const;
+export const entryKinds = ["summary", "position", "design"] as const;
+export type Task = {
+  id: string; project: string; title: string; outcome: string; status: typeof taskStates[number];
+  owner: string; nextAction: string; verification: string | null; updated: number;
+};
+export type Entry = {
+  id: string; project: string; task: string | null; title: string; kind: typeof entryKinds[number];
+  status: "draft" | "accepted" | "superseded"; body: string; source: string | null; updated: number;
+};
+export type Snapshot = { projects: Project[]; rows: Chat[]; tasks: Task[]; library: Entry[] };
+type TaskRow = Omit<Task, "nextAction"> & { next_action: string };
+type EntryRow = Entry;
+type Draft<T> = { [K in keyof T]?: T[K] | undefined };
+export type TaskDraft = Draft<Omit<Task, "project" | "updated">>;
+export type EntryDraft = Draft<Omit<Entry, "project" | "updated" | "status">>;
 
-export function confirmedWorkerText(text) {
+export function confirmedWorkerText(text: unknown) {
   if (typeof text !== "string" || !text.trim() || text.length > 2000 || /[\p{Cc}\p{Cf}]/u.test(text.replace(/\n/g, ""))) {
     throw new Error("Use 1–2000 characters of plain text for the worker response.");
   }
   return text;
 }
 
-function field(value, max, label) {
+function field(value: string | null | undefined, max: number, label: string) {
   const text = (value ?? "").replace(/\r\n?/g, "\n").split("\n")
     .map((part) => part.replace(/[\p{Cc}\p{Cf}]/gu, " ")).join("\n").trim();
   if (!text || text.length > max) throw new Error(`${label} must be between 1 and ${max} characters.`);
   return text;
 }
 
-/** @returns {Task} */
-function taskView(r) {
+function taskView(r: TaskRow): Task {
   return { id: r.id, project: r.project, title: r.title, outcome: r.outcome, status: r.status,
     owner: r.owner, nextAction: r.next_action, verification: r.verification, updated: r.updated };
 }
 
-/** @returns {Entry} */
-function entryView(r) {
+function entryView(r: EntryRow): Entry {
   return { id: r.id, project: r.project, task: r.task, title: r.title, kind: r.kind,
     status: r.status, body: r.body, source: r.source, updated: r.updated };
 }
 
-export function createWork({ statement, tx, row, project, now, alive, chatState }) {
-  function coordinator(chat, attachment) {
+export function createWork({ statement, tx, row, project, now, alive, chatState }:
+  Omit<RegistryServices, "isLive"> & { chatState: (row: NonNullable<ReturnType<RegistryServices["row"]>>) => State }) {
+  function coordinator(chat: string, attachment: string) {
     const self = row(chat);
     const record = self?.project && project(self.project);
-    if (!record || self.owner !== attachment || record.coordinator !== chat) {
+    if (!self?.project || !record || self.owner !== attachment || record.coordinator !== chat) {
       throw new Error("Only the project's attached coordinator can change its work records.");
     }
     if (record.archivedAt !== null) throw new Error("Reopen the archived project before changing its work records.");
-    return self;
+    return self as typeof self & { project: string };
   }
-  function lookup(id, scope, table, label) {
+  function lookup<Row extends TaskRow | EntryRow>(id: string | null, scope: string | null, table: "project_tasks" | "project_library", label: string) {
     if (typeof id !== "string" || !/^[a-f0-9-]{8,36}$/i.test(id)) throw new Error(`Use the ${label} ID shown on the board.`);
-    const hits = statement(`SELECT * FROM ${table} WHERE project=? AND substr(id,1,?)=? LIMIT 2`).all(scope, id.length, id.toLowerCase());
+    const hits = statement<Row>(`SELECT * FROM ${table} WHERE project=? AND substr(id,1,?)=? LIMIT 2`).all(scope, id.length, id.toLowerCase());
     if (hits.length !== 1) throw new Error(`No single ${label} matches that ID in this project.`);
-    return hits[0];
+    return hits[0]!;
   }
-  const task = (id, scope) => lookup(id, scope, "project_tasks", "task");
-  const entry = (id, scope) => lookup(id, scope, "project_library", "library entry");
+  const task = (id: string | null, scope: string | null) => lookup<TaskRow>(id, scope, "project_tasks", "task");
+  const entry = (id: string | null, scope: string | null) => lookup<EntryRow>(id, scope, "project_library", "library entry");
   return {
-    /** @returns {Snapshot["projects"]} */
     projects() {
-      return statement(`SELECT p.name, p.coordinator, a.archived_at AS archivedAt
+      return statement<Project>(`SELECT p.name, p.coordinator, a.archived_at AS archivedAt
         FROM projects p LEFT JOIN archived_projects a ON a.project=p.name ORDER BY p.name`).all();
     },
-    /** @returns {Task[]} */
-    tasks: (scope) => (scope
-      ? statement("SELECT * FROM project_tasks WHERE project=? ORDER BY updated DESC, id").all(scope)
-      : statement("SELECT * FROM project_tasks ORDER BY updated DESC, id").all()).map(taskView),
-    /** @returns {Entry[]} */
-    library: (scope) => (scope
-      ? statement("SELECT * FROM project_library WHERE project=? ORDER BY updated DESC, id").all(scope)
-      : statement("SELECT * FROM project_library ORDER BY updated DESC, id").all()).map(entryView),
-    task: (id, scope) => taskView(task(id, scope)),
-    entry: (id, scope) => entryView(entry(id, scope)),
-    /** @param {Partial<Omit<Task,"project"|"updated">>} spec */
-    saveTask(chat, attachment, spec) {
+    tasks: (scope?: string | null) => (scope
+      ? statement<TaskRow>("SELECT * FROM project_tasks WHERE project=? ORDER BY updated DESC, id").all(scope)
+      : statement<TaskRow>("SELECT * FROM project_tasks ORDER BY updated DESC, id").all()).map(taskView),
+    library: (scope?: string | null) => (scope
+      ? statement<EntryRow>("SELECT * FROM project_library WHERE project=? ORDER BY updated DESC, id").all(scope)
+      : statement<EntryRow>("SELECT * FROM project_library ORDER BY updated DESC, id").all()).map(entryView),
+    task: (id: string | null, scope: string | null) => taskView(task(id, scope)),
+    entry: (id: string | null, scope: string | null) => entryView(entry(id, scope)),
+    saveTask(chat: string, attachment: string, spec: TaskDraft) {
       return tx(() => {
         const self = coordinator(chat, attachment);
         const previous = spec.id ? task(spec.id, self.project) : undefined;
@@ -110,9 +116,9 @@ export function createWork({ statement, tx, row, project, now, alive, chatState 
             WHERE tc.task=? AND c.project=? AND (c.report='needs-you' OR d.status='needs-you')`).get(id, self.project)) {
             throw new Error("Resolve the worker question before closing the task.");
           }
-          const inFlight = statement(`SELECT c.id FROM task_chats tc JOIN chats c ON tc.chat=c.id
+          const inFlight = statement<{ id: string }>(`SELECT c.id FROM task_chats tc JOIN chats c ON tc.chat=c.id
             WHERE tc.task=? AND c.project=?`).all(id, self.project)
-            .some(({ id }) => ["queued", "working"].includes(chatState(row(id))));
+            .some(({ id }) => ["queued", "working"].includes(chatState(row(id)!)));
           if (inFlight) throw new Error("Wait for the assigned workers to settle before closing the task.");
           if (!spec.verification && previous?.status !== "done") throw new Error("Record verification before closing the task.");
           verification = field(spec.verification ?? previous?.verification, 2000, "Verification");
@@ -126,8 +132,7 @@ export function createWork({ statement, tx, row, project, now, alive, chatState 
         return taskView(task(id, self.project));
       });
     },
-    /** @param {Partial<Omit<Entry,"project"|"updated"|"status">>} spec */
-    saveEntry(chat, attachment, spec) {
+    saveEntry(chat: string, attachment: string, spec: EntryDraft) {
       return tx(() => {
         const self = coordinator(chat, attachment);
         const previous = spec.id ? entry(spec.id, self.project) : undefined;
@@ -135,7 +140,7 @@ export function createWork({ statement, tx, row, project, now, alive, chatState 
         const id = previous?.id ?? randomUUID();
         const title = field(spec.title ?? previous?.title, 160, "Title").replace(/\s+/g, " ");
         const kind = spec.kind ?? previous?.kind;
-        if (!entryKinds.includes(kind)) throw new Error("Choose a summary, position, or design.");
+        if (kind === undefined || !entryKinds.includes(kind)) throw new Error("Choose a summary, position, or design.");
         const body = field(spec.body ?? previous?.body, 5000, "Library note");
         const source = spec.source === null ? null : spec.source === undefined ? previous?.source ?? null
           : field(spec.source, 500, "Source").replace(/\s+/g, " ");
@@ -147,7 +152,7 @@ export function createWork({ statement, tx, row, project, now, alive, chatState 
         return entryView(entry(id, self.project));
       });
     },
-    entryStatus(chat, attachment, id, status) {
+    entryStatus(chat: string, attachment: string, id: string, status: Entry["status"]) {
       return tx(() => {
         const self = coordinator(chat, attachment);
         const previous = entry(id, self.project);
@@ -159,24 +164,22 @@ export function createWork({ statement, tx, row, project, now, alive, chatState 
         return entryView(entry(previous.id, self.project));
       });
     },
-    /** Persist a generation before dispatch; concurrent callers use the same Rex idempotency key.
-     * @returns {{key:string, session:string|null}} */
-    home(name) {
+    // Persist a generation before dispatch; concurrent callers use the same Rex idempotency key.
+    home(name: string) {
       statement("INSERT INTO rex_homes(project,key) VALUES(?,?) ON CONFLICT(project) DO NOTHING").run(name, randomUUID());
-      return statement("SELECT key, session FROM rex_homes WHERE project=?").get(name);
+      return statement<{ key: string; session: string | null }>("SELECT key, session FROM rex_homes WHERE project=?").get(name)!;
     },
-    rememberHome(name, key, session) {
+    rememberHome(name: string, key: string, session: string) {
       const result = statement(`UPDATE rex_homes SET session=? WHERE project=? AND key=? AND (session IS NULL OR session=?)`)
         .run(session, name, key, session);
       if (result.changes !== 1) throw new Error("The Rex project home changed. Reopen Projects and try again.");
     },
-    forgetHome(name, key, session) {
+    forgetHome(name: string, key: string, session: string) {
       statement("UPDATE rex_homes SET key=?, session=NULL WHERE project=? AND key=? AND session=?").run(randomUUID(), name, key, session);
     },
-    /** @returns {string} */
-    takeLayout(chat, pid) {
+    takeLayout(chat: string, pid: number) {
       return tx(() => {
-        const lease = statement("SELECT * FROM rex_layout_leases WHERE chat=?").get(chat);
+        const lease = statement<{ started: number; pid: number }>("SELECT * FROM rex_layout_leases WHERE chat=?").get(chat);
         if (lease && now() - lease.started < 120_000 && alive(lease.pid)) {
           throw new Error("A Rex layout change is already in progress for this chat.");
         }
@@ -186,15 +189,14 @@ export function createWork({ statement, tx, row, project, now, alive, chatState 
         return key;
       });
     },
-    releaseLayout(chat, key) {
+    releaseLayout(chat: string, key: string) {
       statement("DELETE FROM rex_layout_leases WHERE chat=? AND key=?").run(chat, key);
     },
   };
 }
 
-/** @param {ReturnType<typeof import("./registry.mjs").openRegistry>} store
- * @param {string} [scope] @param {"active"|"archived"|"all"} [visibility] @returns {Snapshot} */
-export function projectSnapshot(store, scope, visibility = "active") {
+export type Visibility = "active" | "archived" | "all";
+export function projectSnapshot(store: Registry, scope?: string | null, visibility: Visibility = "active"): Snapshot {
   const projects = store.work.projects().filter((p) => (!scope || p.name === scope) &&
     (visibility === "all" || (visibility === "archived") === (p.archivedAt != null)));
   const visible = new Set(projects.map((p) => p.name));

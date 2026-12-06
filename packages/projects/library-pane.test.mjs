@@ -8,7 +8,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { test } from "node:test";
 import { openRegistry } from "@rwjblue/pi-projects-worker/registry";
 
-const helper = new URL("./library-pane.mjs", import.meta.url).href;
+const helper = new URL("./library-pane.ts", import.meta.url).href;
 const launcher = `import { runLibraryPane } from ${JSON.stringify(helper)};
 await runLibraryPane(...process.argv.slice(1));`;
 const stub = `#!/usr/bin/env node

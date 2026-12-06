@@ -1,5 +1,11 @@
 import { randomUUID } from "node:crypto";
-import { canonical, digest, expect, POLICY, RESEARCH_POLICY, uuid, validateAuthorization, validateResearch, workspace } from "./durable-protocol.mjs";
+import type { ChatRow, RegistryServices, State } from "./registry.ts";
+import type { createWork, Task } from "./work.ts";
+import type {
+  Authorization, CommandKind, CommandReceipt, DispatchData, ResearchGrant, ResearchTarget, ReviewIntent,
+  ReviewRequest, ReviewVerdict, WorkerCommand, WorkerScope, WorkerView, Workspace,
+} from "./protocol-types.ts";
+import { canonical, digest, expect, POLICY, RESEARCH_POLICY, uuid, validateAuthorization, validateResearch, workspace } from "./durable-protocol.ts";
 
 export const durableSchema = `
   CREATE TABLE IF NOT EXISTS durable_workers (
@@ -20,34 +26,54 @@ export const durableSchema = `
   CREATE INDEX IF NOT EXISTS durable_reviews_worker ON durable_reviews(worker);
 `;
 
-export function durableRegistry({ statement, tx, row, project, work, activeCoordinator, now, line }) {
-  const table = id => statement("SELECT * FROM durable_workers WHERE worker=?").get(id);
-  const all = () => statement("SELECT worker, scope, dispatch FROM durable_workers ORDER BY worker").all();
-  const binding = id => {
+type BindingRow = { worker: string; scope: string; dispatch: string };
+type WorkerRow = BindingRow & { status: State; question: string | null; detail: string | null; host_pid: number | null };
+type IntentRow = { intent: string; task_revision: number; approver: string | null; expires: number; receipt: string | null };
+type SavedIntent<K extends CommandKind = CommandKind> = {
+  command: WorkerCommand<K>; revision: number; approver: string | null; expires: number; receipt: CommandReceipt | null;
+};
+type ReviewState = "reviewing" | "delivering" | "escalated" | "unconfirmed" | "allowed" | "denied";
+type ReviewRow = { worker: string; request: string; state: ReviewState; reason: string; command: string | null };
+type DurableReport = { report: string; chat: string; title: string; state: "ready" | "done"; note: string };
+
+export function durableRegistry({ statement, tx, row, project, work, activeCoordinator, now, line }:
+  Pick<RegistryServices, "statement" | "tx" | "row" | "project" | "now"> & {
+    work: ReturnType<typeof createWork>;
+    activeCoordinator: (id: string, owner: string | undefined) => ChatRow;
+    line: (text: string | null | undefined, max?: number) => string;
+  }) {
+  const table = (id: string) => statement<WorkerRow>("SELECT * FROM durable_workers WHERE worker=?").get(id);
+  const all = () => statement<BindingRow>("SELECT worker, scope, dispatch FROM durable_workers ORDER BY worker").all();
+  const binding = (id: string) => {
     const r = table(id);
-    return r && { scope: JSON.parse(r.scope), dispatch: r.dispatch };
+    return r && { scope: JSON.parse(r.scope) as WorkerScope, dispatch: r.dispatch };
   };
-  const intent = id => {
-    const r = statement("SELECT * FROM durable_intents WHERE id=?").get(id);
-    return r && { command: JSON.parse(r.intent), revision: r.task_revision, approver: r.approver, expires: r.expires, receipt: r.receipt && JSON.parse(r.receipt) };
+  const intent = (id: string): SavedIntent | undefined => {
+    const r = statement<IntentRow>("SELECT * FROM durable_intents WHERE id=?").get(id);
+    return r && {
+      command: JSON.parse(r.intent) as WorkerCommand, revision: r.task_revision, approver: r.approver, expires: r.expires,
+      receipt: r.receipt ? JSON.parse(r.receipt) as CommandReceipt : null,
+    };
   };
-  function assignment(worker, kind, data) {
+  // durable_workers.dispatch always points at its original dispatch intent.
+  const dispatchIntent = (id: string) => intent(id) as SavedIntent<"dispatch"> | undefined;
+  function assignment(worker: string, kind: CommandKind | "effect", discarding = false) {
     const r = row(worker);
     const record = r?.project && project(r.project);
     const bound = binding(worker);
     const scope = bound?.scope;
-    if (!scope || !record || record.name !== scope.project || record.coordinator !== scope.parent ||
+    if (!bound || !scope || !r || !record || record.name !== scope.project || record.coordinator !== scope.parent ||
         r.parent !== scope.parent || r.task !== scope.task || r.mode !== scope.mode || r.cwd !== scope.cwd ||
         scope.policy !== (scope.research === undefined ? POLICY : RESEARCH_POLICY)) {
       throw new Error("Worker scope no longer matches the original assignment.");
     }
     const task = work.task(scope.task, scope.project);
-    if (kind !== "stop" && !(kind === "recover" && data?.action === "discard")) {
+    if (kind !== "stop" && !discarding) {
       if (record.archivedAt !== null || task.status === "done") throw new Error("Reopen the project and task before continuing the worker.");
       if (canonical(workspace(scope.cwd)) !== canonical(scope.workspace)) throw new Error("The approved checkout has changed.");
       if (scope.research !== undefined) {
         validateResearch(scope.research);
-        const dispatch = intent(bound.dispatch);
+        const dispatch = dispatchIntent(bound.dispatch);
         if (scope.mode !== "read-only" || scope.authorization || dispatch?.revision !== task.updated ||
             dispatch.command.data.scopeHash !== digest(scope)) {
           throw new Error("The research assignment changed; dispatch a new worker with explicit approval.");
@@ -56,7 +82,7 @@ export function durableRegistry({ statement, tx, row, project, work, activeCoord
     }
     return { scope, task };
   }
-  function save(command, revision, approver = null) {
+  function save(command: WorkerCommand, revision: number, approver: string | null = null) {
     if (!uuid(command.id) || !uuid(command.worker)) throw new Error("Invalid worker command identity.");
     const saved = intent(command.id);
     if (saved) {
@@ -66,7 +92,7 @@ export function durableRegistry({ statement, tx, row, project, work, activeCoord
     statement("INSERT INTO durable_intents(id,worker,intent,task_revision,approver,expires) VALUES(?,?,?,?,?,?)")
       .run(command.id, command.worker, canonical(command), revision, approver, now() + 15 * 60_000);
   }
-  const review = id => statement("SELECT * FROM durable_reviews WHERE question=?").get(id);
+  const review = (id: string) => statement<ReviewRow>("SELECT * FROM durable_reviews WHERE question=?").get(id);
   return {
     binding, intent,
     // A host restart never replays a model request or auto-admits a previously
@@ -75,7 +101,7 @@ export function durableRegistry({ statement, tx, row, project, work, activeCoord
       statement(`UPDATE durable_reviews SET state=CASE state WHEN 'delivering' THEN 'unconfirmed' ELSE 'escalated' END,
         reason='Host stopped during review; check the original question and receipt.' WHERE state IN ('reviewing','delivering')`).run();
     },
-    beginReview(worker, view) {
+    beginReview(worker: string, view: WorkerView): ReviewRequest | undefined {
       const q = view.question;
       if (!q || q.kind !== "permission" || view.effect || view.stopping || view.paused || q.deadline <= now()) return;
       return tx(() => {
@@ -84,16 +110,16 @@ export function durableRegistry({ statement, tx, row, project, work, activeCoord
         try { current = assignment(worker, "decide"); }
         catch { return; } // The board still projects the unresolved question.
         const { scope, task } = current;
-        if (!scope.authorization.tools.includes(q.name) || q.scopeHash !== digest(scope)) return;
-        const dispatch = intent(binding(worker).dispatch);
+        if (!scope.authorization!.tools.includes(q.name) || q.scopeHash !== digest(scope)) return;
+        const dispatch = dispatchIntent(binding(worker)!.dispatch);
         if (!dispatch?.receipt || dispatch.receipt.state !== "applied") return;
-        const request = { worker, expected: expect(view), taskRevision: task.updated, deadline: q.deadline, scopeHash: digest(scope) };
+        const request = { worker, expected: { ...expect(view), question: q.id }, taskRevision: task.updated, deadline: q.deadline, scopeHash: digest(scope) };
         statement("INSERT INTO durable_reviews VALUES(?,?,?,?,?,NULL)")
           .run(q.id, worker, canonical(request), "reviewing", "Coordinator is reviewing the exact tool request.");
         return { ...request, model: dispatch.command.data.model, brief: dispatch.command.data.text, scope, name: q.name, args: q.args };
       });
     },
-    saveReview(request, verdict, view) {
+    saveReview(request: ReviewRequest, verdict: ReviewVerdict, view: WorkerView) {
       return tx(() => {
         const qid = request.expected.question;
         const record = review(qid);
@@ -104,11 +130,11 @@ export function durableRegistry({ statement, tx, row, project, work, activeCoord
         }
         if (!["allow", "deny"].includes(verdict.decision)) throw new Error("Invalid review decision.");
         const { scope, task } = assignment(request.worker, "decide");
-        const saved = JSON.parse(record.request);
+        const saved = JSON.parse(record.request) as ReviewIntent;
         if (saved.taskRevision !== task.updated || saved.deadline <= now() || saved.scopeHash !== digest(scope) ||
             view.paused || view.effect || view.stopping || canonical(saved.expected) !== canonical(expect(view)) ||
-            !scope.authorization?.tools.includes(view.question?.name)) throw new Error("The reviewed request changed or expired.");
-        const command = { id: randomUUID(), worker: saved.worker, kind: "decide", expected: saved.expected,
+            !scope.authorization?.tools.includes(view.question?.name!)) throw new Error("The reviewed request changed or expired.");
+        const command: WorkerCommand<"decide"> = { id: randomUUID(), worker: saved.worker, kind: "decide", expected: saved.expected,
           data: { allow: verdict.decision === "allow", review: qid } };
         save(command, saved.taskRevision);
         statement("UPDATE durable_reviews SET state='delivering',reason=?,command=? WHERE question=?")
@@ -116,70 +142,74 @@ export function durableRegistry({ statement, tx, row, project, work, activeCoord
         return command;
       });
     },
-    settleReview(qid, state, reason) {
+    settleReview(qid: string, state: ReviewState, reason?: string) {
       statement(`UPDATE durable_reviews SET state=?, reason=COALESCE(?,reason)
         WHERE question=? AND state IN ('reviewing','delivering')`).run(state, reason ?? null, qid);
     },
-    authorizeFull(worker, tool) {
+    authorizeFull(worker: string, tool: string) {
       const { scope } = assignment(worker, "effect");
       if (scope.authorization?.mode !== "full" || !scope.authorization.tools.includes(tool)) {
         throw new Error("Tool is outside the full-access assignment.");
       }
     },
-    authorizeResearch(worker, approved) {
+    authorizeResearch(worker: string, approved: WorkerScope) {
       const { scope } = assignment(worker, "effect");
-      const dispatch = intent(binding(worker).dispatch);
+      const dispatch = dispatchIntent(binding(worker)!.dispatch);
       if (scope.policy !== RESEARCH_POLICY || digest(scope) !== digest(approved) || dispatch?.receipt?.state !== "applied" ||
           dispatch.receipt.hash !== digest(dispatch.command)) {
         throw new Error("No current research grant.");
       }
       return scope.target;
     },
-    list: () => all().map(r => ({ scope: JSON.parse(r.scope), dispatch: r.dispatch })),
+    list: () => all().map(r => ({ scope: JSON.parse(r.scope) as WorkerScope, dispatch: r.dispatch })),
     // Called inside reserveWorkers' transaction, after the exact batch and
     // coordinator lease checks. No brief or credential goes through Rex.
-    reserve(chat, task, text, model, thinkingLevel, expectedWorkspace, owner, authorization, research, target) {
-      const scope = { id: chat.id, project: chat.project, parent: chat.parent, task: task.id,
-        mode: chat.mode, cwd: chat.cwd, workspace: workspace(chat.cwd), policy: research ? RESEARCH_POLICY : POLICY,
+    reserve(chat: ChatRow, task: Task, text: string, model: DispatchData["model"], thinkingLevel: DispatchData["thinkingLevel"],
+      expectedWorkspace: Workspace, owner: string, authorization?: Authorization, research?: ResearchGrant, target?: ResearchTarget) {
+      // reserveWorkers has already verified the exact project, parent and assignment.
+      const scope: WorkerScope = { id: chat.id, project: chat.project!, parent: chat.parent!, task: task.id,
+        mode: chat.mode!, cwd: chat.cwd, workspace: workspace(chat.cwd), policy: research ? RESEARCH_POLICY : POLICY,
         ...(authorization ? { authorization: validateAuthorization(authorization) } : {}),
-        ...(research ? { research: validateResearch(research), target } : {}) };
+        ...(research ? { research: validateResearch(research), target: target! } : {}) };
       if (canonical(expectedWorkspace) !== canonical(scope.workspace)) throw new Error("Checkout changed after the preview.");
       const id = randomUUID();
       statement("INSERT INTO durable_workers(worker,scope,dispatch) VALUES(?,?,?)").run(chat.id, canonical(scope), id);
       save({ id, worker: chat.id, kind: "dispatch", expected: { rev: 0, run: null },
-        data: { text, model, thinkingLevel, ...(research ? { scopeHash: digest(scope) } : {}) } }, task.updated, owner);
+        data: { text, model, ...(thinkingLevel !== undefined ? { thinkingLevel } : {}), ...(research ? { scopeHash: digest(scope) } : {}) } }, task.updated, owner);
     },
-    save(command, { parent, owner, revision } = {}) {
+    save(command: WorkerCommand, { parent, owner, revision }: { parent?: string; owner?: string; revision?: number | undefined } = {}) {
       return tx(() => {
-        if (!["send", "steer", "follow-up", "answer", "decide", "stop", "recover"].includes(command.kind) || command.data?.review !== undefined) {
+        if (!["send", "steer", "follow-up", "answer", "decide", "stop", "recover"].includes(command.kind) || (command.data as { review?: unknown } | undefined)?.review !== undefined) {
           throw new Error("Not a human worker command.");
         }
-        const { task, scope } = assignment(command.worker, command.kind, command.data);
+        const { task, scope } = assignment(command.worker, command.kind, command.kind === "recover" && command.data?.action === "discard");
         if ((parent && activeCoordinator(parent, owner).id !== scope.parent) || (revision !== undefined && task.updated !== revision)) {
           throw new Error("Coordinator or task changed after approval.");
         }
         save(command, task.updated, parent ? owner : null);
       });
     },
-    admit(id, { accepted = false } = {}) {
+    admit(id: string, { accepted = false } = {}) {
       const saved = intent(id);
       if (!saved) throw new Error("No saved human intent for this command.");
-      const { scope, task } = assignment(saved.command.worker, saved.command.kind, saved.command.data);
+      const { command } = saved;
+      const { scope, task } = assignment(command.worker, command.kind, command.kind === "recover" && command.data?.action === "discard");
       if (saved.revision !== task.updated) throw new Error("Task changed since the command was approved.");
       if (saved.expires <= now()) throw new Error("The saved approval expired; nothing sent.");
-      if (saved.command.data?.review !== undefined) {
-        const decision = review(saved.command.data.review);
-        if (scope.authorization?.mode !== "reviewed" || decision?.command !== id || decision.worker !== scope.id ||
+      const reviewId = (command.data as { review?: string } | undefined)?.review;
+      if (reviewId !== undefined) {
+        const decision = review(reviewId);
+        if (scope.authorization?.mode !== "reviewed" || !decision || decision.command !== id || decision.worker !== scope.id ||
             !["delivering", "allowed", "denied"].includes(decision.state)) throw new Error("No current coordinator review for that intent.");
       }
       if (saved.approver && !accepted) activeCoordinator(scope.parent, saved.approver);
       return { scope, command: saved.command };
     },
-    record(id, receipt) {
-      if (receipt.id !== id || receipt.hash !== digest(intent(id).command)) throw new Error("Worker receipt does not match saved intent.");
+    record(id: string, receipt: CommandReceipt) {
+      if (receipt.id !== id || receipt.hash !== digest(intent(id)!.command)) throw new Error("Worker receipt does not match saved intent.");
       statement("UPDATE durable_intents SET receipt=? WHERE id=?").run(canonical(receipt), id);
     },
-    expireDispatch(worker) {
+    expireDispatch(worker: string) {
       tx(() => {
         const r = table(worker);
         if (r?.status !== "queued") return;
@@ -190,7 +220,7 @@ export function durableRegistry({ statement, tx, row, project, work, activeCoord
         statement("UPDATE chats SET activity='interrupted',updated=MAX(updated+1,?) WHERE id=?").run(now(), worker);
       });
     },
-    project(worker, view, pid) {
+    project(worker: string, view: WorkerView, pid: number) {
       tx(() => {
         const r = table(worker);
         if (!r) return;
@@ -203,12 +233,12 @@ export function durableRegistry({ statement, tx, row, project, work, activeCoord
         }
         const question = view.question;
         const decision = question && review(question.id);
-        const reviewing = ["reviewing", "delivering"].includes(decision?.state);
+        const reviewing = ["reviewing", "delivering"].includes(decision?.state ?? "");
         const status = view.effect || view.stopping ? "interrupted" : question ? reviewing ? "working" : "needs-you" : view.paused ? "interrupted"
           : view.run ? "working" : view.failure && view.failure !== "aborted" ? "interrupted" : "idle";
         const detail = view.effect ? "An external effect may already have happened. Inspect and recover explicitly."
           : view.stopping ? "Stop was accepted but not confirmed. Recover explicitly."
-          : question ? question.kind === "question" ? line(question.args.note, 1500)
+          : question ? question.kind === "question" ? line(question.args.note as string, 1500)
             : reviewing ? `Coordinator reviewing: ${question.name}` : `Approval required: ${question.name}${decision ? ` · ${line(decision.reason, 150)}` : ""}`
           : view.paused ? "The Durable host restarted. Recover explicitly."
           : view.failure && view.failure !== "aborted" ? `Run interrupted: ${view.failure}.` : null;
@@ -220,8 +250,8 @@ export function durableRegistry({ statement, tx, row, project, work, activeCoord
           .run(status === "idle" || status === "needs-you" ? "idle" : status, now(), worker);
       });
     },
-    reports(parent) {
-      return statement(`SELECT d.id AS report, d.worker AS chat, c.title, d.state, d.note FROM durable_handbacks d
+    reports(parent: string) {
+      return statement<DurableReport>(`SELECT d.id AS report, d.worker AS chat, c.title, d.state, d.note FROM durable_handbacks d
         JOIN chats c ON c.id=d.worker WHERE c.parent=? AND d.state IN ('ready','done') ORDER BY d.rowid`).all(parent).map(row => ({ ...row }));
     },
   };

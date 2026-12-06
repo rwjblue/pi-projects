@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { adoptCoordinator, exposeBlock, focusProjectChat } from "./rex-home.mjs";
+import { adoptCoordinator, exposeBlock, focusProjectChat } from "./rex-home.ts";
 
 const id = (kind, n) => `${kind}:00000000-0000-0000-0000-${String(n).padStart(12, "0")}`;
 const src = id("session", 1), home = id("session", 2);

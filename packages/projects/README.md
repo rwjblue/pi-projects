@@ -70,9 +70,10 @@ turning them into named tabs requires Rex.
 
 Run `/project library` for a private link to the live library. In Rex it opens
 on the viewing device through Rex’s localhost forwarding. To keep the
-dashboard available independently of Pi, run `node board.mjs --web` from the
-package directory. Use the project selector to see tasks, library notes, and
-reports, including for archived projects.
+dashboard available independently of Pi, run
+`npm exec --package @rwjblue/pi-projects -- pi-projects --web`. Use the project
+selector to see tasks, library notes, and reports, including for archived
+projects.
 
 - [How Pi Projects works](guides/how-it-works.md)
 - [Use Pi Projects in Rex](guides/rex.md)

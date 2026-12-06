@@ -3,7 +3,7 @@
 commit-message-default: auto
 
 Install the pinned toolchain with `mise install --locked` from this
-workspace root. Use `mise exec -- npm ci --ignore-scripts` and
+workspace root. Use `mise exec -- npm ci --ignore-scripts`, `mise exec -- npm run typecheck`, and
 `mise exec -- npm test`. Verify packed installs with the README's
 [Pi and Rex fixture commands](README.md#develop). Use disposable profiles
 and registries; don't touch live Pi settings or worker histories for tests.

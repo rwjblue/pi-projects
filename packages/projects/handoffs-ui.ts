@@ -1,6 +1,6 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { matchesKey, wrapTextWithAnsi } from "@earendil-works/pi-tui";
-import { boardSelection } from "./board-view.mjs";
+import { boardSelection } from "./board-view.ts";
 import type { Handoff } from "@rwjblue/pi-projects-worker/handoffs";
 import { clamp, fillScreen, fullScreen, hints, move, screenLayout, selector, singleLine, terminalText } from "./tui-parts.ts";
 
@@ -23,7 +23,7 @@ export function browseHandoffs(ctx: ExtensionContext, {
   view: HandoffView;
   chatTitle: string;
   fromBoard?: boolean;
-  message?: string;
+  message?: string | undefined;
 }) {
   return ctx.ui.custom<Handoff | undefined>((tui, theme, keys, done) => {
     const nav = selector(keys);

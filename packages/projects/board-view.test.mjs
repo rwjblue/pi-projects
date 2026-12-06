@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { boardSelection, groupBoard, sidebarLines } from "./board-view.mjs";
+import { boardSelection, groupBoard, sidebarLines } from "./board-view.ts";
 
 const row = (id, state, project = "release", note = null) =>
   ({ id, title: id, state, project, note, cwd: "/fixtures/server" });

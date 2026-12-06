@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { statSync, realpathSync } from "node:fs";
-import { effectTools, exactArguments, expect, RESEARCH_VERSION, researchGrant, researchTarget, REVIEW_VERSION, text, workerRequest } from "@rwjblue/pi-projects-worker/durable-protocol";
+import { effectTools, exactArguments, expect, RESEARCH_VERSION, researchGrant, researchTarget, REVIEW_VERSION, text, workerRequest, type WorkerCommand } from "@rwjblue/pi-projects-worker/durable-protocol";
 import { ensureWorkerHost } from "@rwjblue/pi-projects-worker/installation";
 import { resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -127,7 +127,7 @@ export function registerCoordinator(pi: ExtensionAPI, {
       return Object.freeze({ title: line(title), brief });
     }));
     if (new Set(briefs.map(({ title }) => title)).size !== briefs.length) throw new Error("Use distinct worker names in a batch.");
-    if (research) text(briefs[0].brief, 6000);
+    if (research) text(briefs[0]!.brief, 6000);
     if (!ctx.model) throw new Error("Select a model for the Durable worker.");
     const write = access !== "read-only";
     if (reviewInstructions !== undefined && access !== "reviewed") throw new Error("Review instructions require reviewed access.");
@@ -153,7 +153,7 @@ export function registerCoordinator(pi: ExtensionAPI, {
     if (authorization && host.permissionReview !== REVIEW_VERSION) throw new Error("The running host does not support this permission mode. Nothing was launched.");
     if (research && host.research !== RESEARCH_VERSION) throw new Error("The running host does not support this research profile. Nothing was launched.");
     if ((write || research) && (await approveDispatch(ctx, Object.freeze({ project, task: assignment.id, title: assignment.title, cwd: dir, briefs,
-      ...(authorization ? { authorization } : {}), ...(research ? { research, target } : {}) }), signal)) !== true) {
+      ...(authorization ? { authorization } : {}), ...(research ? { research, target: target! } : {}) }), signal)) !== true) {
       return result(`${research ? "Research" : "Writable"} dispatch cancelled. Nothing was launched.`);
     }
 
@@ -273,7 +273,8 @@ export function registerCoordinator(pi: ExtensionAPI, {
       note: `Task: ${task.title}\nCheckout: ${target.cwd}\n\n${note}` }, signal)) || signal?.aborted || current().store !== store) {
       return result("Decision cancelled. Nothing sent.");
     }
-    const command = { id: randomUUID(), worker, kind: answer ? "answer" : "decide", expected: expect(view), data };
+    const base = { id: randomUUID(), worker, expected: expect(view) };
+    const command: WorkerCommand = answer ? { ...base, kind: "answer", data } : { ...base, kind: "decide", data };
     store.durable.save(command, { parent: id, owner, revision: task.updated });
     try {
       const receipt = await workerRequest(store.file, { op: "apply", id: command.id });

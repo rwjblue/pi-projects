@@ -1,12 +1,24 @@
 {
   "name": "pi-projects-workspace",
   "private": true,
-  "workspaces": ["packages/projects", "packages/projects-worker"],
+  "type": "module",
+  "workspaces": [
+    "packages/projects",
+    "packages/projects-worker"
+  ],
   "scripts": {
     "test": "npm test --workspaces",
+    "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.dashboard.json",
+    "pack:release": "node scripts/pack.ts",
     "test:package": "npm run test:package --workspace @rwjblue/pi-projects --",
-    "test:release": "node scripts/changelog.mjs check packages/projects/CHANGELOG.md && node --test scripts/changelog.test.mjs",
+    "test:release": "node scripts/changelog.ts check packages/projects/CHANGELOG.md && node --test scripts/changelog.test.ts",
     "release:prepare": "bash scripts/prepare-release.sh"
   },
-  "engines": { "node": ">=22.19.0" }
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "devDependencies": {
+    "@types/node": "22.19.19",
+    "typescript": "6.0.3"
+  }
 }

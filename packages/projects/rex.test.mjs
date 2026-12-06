@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { createServer } from "node:net";
 import { once } from "node:events";
 import { socketPath } from "@rwjblue/pi-projects-worker/durable-protocol";
-import { openChat, parkChat } from "./rex.mjs";
+import { openChat, parkChat } from "./rex.ts";
 
 const chat = { id: "abc", title: "-a; echo hello", cwd: "/with spaces", mode: "read-only", attached: false };
 const env = { anchor: "block:origin", extension: "/pi/projects.ts", node: "/node", cli: "/pi", agentDir: "/agent" };

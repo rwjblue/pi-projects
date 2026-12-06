@@ -5,6 +5,12 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Get type checking and editor completions when importing the worker's
+  registry, work records, or host protocol into TypeScript tools.
+  ([#6](https://github.com/rwjblue/pi-projects/pull/6))
+
 ## [0.1.1] - 2026-12-06
 
 ### Added

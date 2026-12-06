@@ -29,10 +29,11 @@ async function review(ctx: ExtensionContext, completion: WorkerCompletion, signa
   }, { signal, maxTokens: 128, cacheRetention: "none", sessionId: randomUUID() });
   if (signal.aborted || response.stopReason !== "stop") return;
   const blocks = response.content.filter((block) => block.type !== "thinking");
-  if (blocks.length !== 1 || blocks[0].type !== "text" || blocks[0].text.length > 200) return;
+  const block = blocks[0];
+  if (blocks.length !== 1 || block?.type !== "text" || block.text.length > 200) return;
   // Recognize only the fixed notify variants. Quiet and all other responses
   // have no side effect. No model-generated or report text goes to the TUI.
-  const reason = /^\s*\{\s*"decision"\s*:\s*"notify"\s*,\s*"reason"\s*:\s*"(verification|follow-up|scope-gap)"\s*\}\s*$/.exec(blocks[0].text)?.[1];
+  const reason = /^\s*\{\s*"decision"\s*:\s*"notify"\s*,\s*"reason"\s*:\s*"(verification|follow-up|scope-gap)"\s*\}\s*$/.exec(block.text)?.[1];
   if (reason) return `Projects: ${line(completion.title, 60) || "A worker"} ${hints[reason as keyof typeof hints]}. See /projects.`;
 }
 

@@ -6,9 +6,9 @@ import { setTimeout as delay } from "node:timers/promises";
 import { test } from "node:test";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxProvider, fauxAssistantMessage as say, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
-import { openRegistry } from "./registry.mjs";
-import { expect, workerRequest, workspace } from "./durable-protocol.mjs";
-import { startHost } from "./host.mjs";
+import { openRegistry } from "./registry.ts";
+import { expect, workerRequest, workspace } from "./durable-protocol.ts";
+import { startHost } from "./host.ts";
 
 const model = { provider: "faux", modelId: "faux-1" };
 const call = (name, args) => say(fauxToolCall(name, args), { stopReason: "toolUse" });

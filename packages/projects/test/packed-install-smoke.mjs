@@ -19,7 +19,7 @@ const cli = resolve(caller, process.argv[2]);
 const rex = process.argv[3] && resolve(caller, process.argv[3]);
 const output = process.env.PI_PROJECTS_PACK_OUTPUT && resolve(caller, process.env.PI_PROJECTS_PACK_OUTPUT);
 const projects = fileURLToPath(new URL("../", import.meta.url));
-const worker = fileURLToPath(new URL("../../projects-worker/", import.meta.url));
+const stage = fileURLToPath(new URL("../../../scripts/pack.ts", import.meta.url));
 const scratch = realpathSync(mkdtempSync(join(tmpdir(), "pi-projects-pack-")));
 const agent = join(scratch, "agent");
 const logs = join(scratch, "npm-logs");
@@ -48,19 +48,24 @@ try {
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   const registry = `http://127.0.0.1:${server.address().port}/`;
-  for (const dir of [worker, projects]) {
-    const manifest = JSON.parse(readFileSync(join(dir, "package.json"), "utf8"));
-    const { stdout } = await exec(process.env.npm_execpath, ["pack", "--ignore-scripts", "--json", "--pack-destination", scratch, dir]);
-    const [pack] = Object.values(JSON.parse(stdout));
+  const { stdout } = await exec(stage, [scratch]);
+  const staged = JSON.parse(stdout);
+  assert.equal(staged.length, 2);
+  for (const pack of staged) {
+    const { manifest } = pack;
     assert.equal(pack.name, manifest.name);
     assert.equal(pack.version, manifest.version);
+    assert.ok(!manifest.private && !manifest.scripts && !manifest.devDependencies);
     const paths = pack.files.map(({ path }) => path);
     const requiredDocs = ["LICENSE", "README.md", "package.json"];
-    if (dir === projects) requiredDocs.push("CHANGELOG.md");
+    if (manifest.name === "@rwjblue/pi-projects") {
+      requiredDocs.push("CHANGELOG.md", "dashboard/app.js", "dashboard/board.css", "dashboard/index.html");
+    }
     for (const required of [...requiredDocs, ...manifest.files.filter(path => !path.endsWith("/"))]) {
       assert.ok(paths.includes(required), `${required} missing from ${manifest.name}`);
     }
     for (const path of paths) {
+      assert.ok(!path.endsWith(".ts") || path.endsWith(".d.ts"), `Raw TypeScript in tarball: ${path}`);
       assert.ok(requiredDocs.includes(path) || manifest.files.some(entry =>
         entry.endsWith("/") ? path.startsWith(entry) : path === entry), `Unexpected artifact entry: ${path}`);
     }
@@ -92,10 +97,37 @@ try {
   const host = resolvePackage("@rwjblue/pi-projects-worker/host");
   const client = resolvePackage("@rwjblue/pi-projects-worker/client");
   assert.ok(host.startsWith(agent) && client.startsWith(agent), "Workers must resolve to the managed install, not the checkout.");
+  assert.equal(host.endsWith(".js") && client.endsWith(".js"), true);
+  const workerManifest = packs.get("@rwjblue/pi-projects-worker").manifest;
+  assert.deepEqual(Object.keys(workerManifest.exports), ["./registry", "./durable-protocol", "./work", "./handoffs",
+    "./completions", "./installation", "./host", "./client"]);
+  for (const [name, target] of Object.entries(workerManifest.exports)) {
+    assert.equal(target.types, target.default.replace(/\.js$/, ".d.ts"));
+    assert.equal(resolvePackage(workerManifest.name + name.slice(1)), join(dirname(host), target.default));
+  }
   const { workerVersion } = await import(pathToFileURL(resolvePackage("@rwjblue/pi-projects-worker/installation")));
   assert.equal(workerVersion, projectManifest.dependencies["@rwjblue/pi-projects-worker"]);
   assert.equal(workerVersion, packs.get("@rwjblue/pi-projects-worker").manifest.version);
   for (const path of [host, client]) await import(pathToFileURL(createRequire(path).resolve("@earendil-works/pi-tui")));
+  // Resolve and check the installed declarations without checkout-only TS options.
+  const consumer = join(source, "declaration-smoke.ts");
+  writeFileSync(consumer, `
+    import { openRegistry } from "@rwjblue/pi-projects-worker/registry";
+    import { projectSnapshot } from "@rwjblue/pi-projects-worker/work";
+    import { workerRequest, type WorkerCommand } from "@rwjblue/pi-projects-worker/durable-protocol";
+    const store = openRegistry({ file: "/tmp/fixture.sqlite" });
+    const snapshot = projectSnapshot(store);
+    const name: string | undefined = snapshot.projects[0]?.name;
+    const host = await workerRequest(store.file, { op: "ping" });
+    const ready: true = host.ready;
+    // @ts-expect-error An apply request must carry a saved intent ID.
+    await workerRequest(store.file, { op: "apply" });
+    // @ts-expect-error An answer must contain answer text, not permission data.
+    const invalid: WorkerCommand = { id: "intent", worker: "worker", kind: "answer", expected: { rev: 1, run: null }, data: { allow: true } };
+  `);
+  const tsc = createRequire(import.meta.url).resolve("typescript/bin/tsc");
+  await exec(tsc, ["--strict", "--noEmit", "--module", "NodeNext", "--target", "ES2024",
+    "--skipLibCheck", "--ignoreConfig", consumer]);
   const smoke = await exec(join(projects, "test/package-smoke.mjs"), [cli, source, agent], { env });
   process.stdout.write(smoke.stdout);
   if (rex) {

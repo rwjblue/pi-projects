@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { Worker } from "node:worker_threads";
 import { once } from "node:events";
 import { defaultFile, openRegistry } from "@rwjblue/pi-projects-worker/registry";
-import { pendingReports } from "./inbox.mjs";
+import { pendingReports } from "./inbox.ts";
 
 test("the registry honors portable per-user state locations", () => {
   assert.equal(defaultFile({}, "darwin", "/home/person"), "/home/person/.local/state/pi-projects-durable/durable-board.sqlite");

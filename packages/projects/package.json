@@ -2,6 +2,7 @@
   "name": "@rwjblue/pi-projects",
   "description": "A local project inbox for Pi coding-agent sessions",
   "version": "0.1.1",
+  "private": true,
   "type": "module",
   "license": "MIT",
   "publishConfig": {
@@ -19,7 +20,7 @@
     "pi-package"
   ],
   "bin": {
-    "pi-projects": "./board.mjs"
+    "pi-projects": "./board.ts"
   },
   "files": [
     "projects.ts",
@@ -28,19 +29,19 @@
     "tui-parts.ts",
     "coordinator.ts",
     "dispatch-ui.ts",
-    "rex-home.mjs",
-    "board.mjs",
-    "board-view.mjs",
-    "dashboard-server.mjs",
+    "rex-home.ts",
+    "board.ts",
+    "board-view.ts",
+    "dashboard-server.ts",
     "dashboard/",
-    "library.mjs",
-    "library-pane.mjs",
+    "library.ts",
+    "library-pane.ts",
     "completion-review.ts",
-    "inbox.mjs",
-    "inbox-view.mjs",
+    "inbox.ts",
+    "inbox-view.ts",
     "handoffs-ui.ts",
-    "rex.mjs",
-    "resume.mjs",
+    "rex.ts",
+    "resume.ts",
     "guides/",
     "CHANGELOG.md"
   ],

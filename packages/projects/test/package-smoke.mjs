@@ -7,12 +7,16 @@ import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createRequire } from "node:module";
 import { withRpc } from "./rpc-fixture.mjs";
+import { checkDashboardAssets, withDashboardCLI } from "./dashboard-fixture.mjs";
 
 assert.ok(process.argv[2], "Usage: node test/package-smoke.mjs <Pi CLI JS path> [package directory]");
 const cli = resolve(process.argv[2]);
 const source = process.argv[3] ? resolve(process.argv[3]) : fileURLToPath(new URL("..", import.meta.url));
 const scratch = mkdtempSync(join(tmpdir(), "pi projects package "));
 const installedAgent = process.argv[4];
+const manifest = JSON.parse(readFileSync(join(source, "package.json"), "utf8"));
+const [extension] = manifest.pi.extensions;
+const boardEntry = join(source, manifest.bin["pi-projects"]);
 const env = { ...process.env, PI_CODING_AGENT_DIR: installedAgent ?? join(scratch, "agent"), PI_PROJECTS_DIR: join(scratch, "state") };
 for (const key of ["REX_BLOCK", "REX_SERVER", "PI_PROJECTS_LAUNCH"]) delete env[key];
 const rpc = ["--mode", "rpc", "--offline", "--no-mcp", "--no-approve", "--no-skills"];
@@ -34,14 +38,14 @@ function run(script, args, input) {
 try {
   if (!installedAgent) run(cli, ["install", source]);
   // Rex-launched workers name the extension explicitly even when the package is installed.
-  for (const extra of [[], ["--extension", join(source, "projects.ts")]]) {
+  for (const extra of [[], ["--extension", join(source, extension)]]) {
     const output = run(cli, ["--no-session", ...rpc, ...extra], getCommands);
     const names = output.split(/\r?\n/).filter((line) => line.startsWith("{")).map(JSON.parse)
       .find((response) => response.command === "get_commands")?.data.commands.map((entry) => entry.name);
     assert.deepEqual(names?.filter((name) => /^projects?(?::|$)/.test(name)).sort(), ["project", "projects"], output);
   }
-  assert.deepEqual(JSON.parse(run(join(source, "board.mjs"), ["--json"])), []);
-  const board = (...args) => run(join(source, "board.mjs"), args);
+  assert.deepEqual(JSON.parse(run(boardEntry, ["--json"])), []);
+  const board = (...args) => run(boardEntry, args);
   await prompt("/project create fresh", "--name", "Not saved");
   const [fresh] = JSON.parse(board("--json", "--project=fresh"));
   assert.equal(fresh.title, "fresh");
@@ -109,6 +113,16 @@ try {
     assert.equal(await pingWorkerHost(join(env.PI_PROJECTS_DIR, "durable-board.sqlite")), undefined,
       "Installing Projects and using the board must not start a worker host.");
   }
+  await withDashboardCLI(boardEntry, { cwd: scratch, env }, async url => {
+    await checkDashboardAssets(url, installedAgent ? "js" : "ts");
+    const response = await fetch(new URL("/api/board", url), {
+      signal: AbortSignal.timeout(5000), headers: { Authorization: `Bearer ${url.hash.slice(1)}` },
+    });
+    assert.equal(response.status, 200);
+    const { rows, tasks } = await response.json();
+    assert.ok(rows.some(row => row.id === id));
+    assert.ok(tasks.some(task => task.outcome === "Verify the preview rollout"));
+  });
   if (!installedAgent) run(cli, ["remove", source]);
   console.log("Installed the package; created, closed, and reopened a project without a chat turn; adopted a saved chat and delivered its handoff.");
 } finally {

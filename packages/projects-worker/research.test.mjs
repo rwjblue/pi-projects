@@ -7,9 +7,9 @@ import { setTimeout as delay } from "node:timers/promises";
 import { test } from "node:test";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxProvider, fauxAssistantMessage as say, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
-import { digest, expect, researchGrant, researchTarget, validateResearch, workerRequest, workspace } from "./durable-protocol.mjs";
-import { openRegistry } from "./registry.mjs";
-import { startHost } from "./host.mjs";
+import { digest, expect, researchGrant, researchTarget, validateResearch, workerRequest, workspace } from "./durable-protocol.ts";
+import { openRegistry } from "./registry.ts";
+import { startHost } from "./host.ts";
 
 const model = { provider: "faux", modelId: "faux-1" };
 const grant = researchGrant([{ id: "notes", text: "CAPTURED: fixture text only." }]);

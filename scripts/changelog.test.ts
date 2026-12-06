@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { checkChangelog, promote, releaseNotes } from "./changelog.mjs";
+import { checkChangelog, promote, releaseNotes } from "./changelog.ts";
 
 const firstPr = "[#12](https://github.com/example/pi/pull/12)";
 const secondPr = "[#34](https://github.com/example/pi/pull/34)";

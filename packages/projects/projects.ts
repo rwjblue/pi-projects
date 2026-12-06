@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { basename, dirname, resolve } from "node:path";
+import { basename, dirname, extname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { mkdirSync } from "node:fs";
 import { getAgentDir, SessionManager, type ExtensionAPI, type ExtensionCommandContext, type ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -8,21 +8,21 @@ import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { defaultFile, line, openRegistry, projectSlug } from "@rwjblue/pi-projects-worker/registry";
 import { ensureWorkerHost } from "@rwjblue/pi-projects-worker/installation";
-import { serveDashboard } from "./dashboard-server.mjs";
-import { openLibrarySplit, showProjectLibrary } from "./library.mjs";
-import { openChat, parkChat } from "./rex.mjs";
-import { adoptCoordinator, createProjectHome, exposeBlock, focusProjectChat } from "./rex-home.mjs";
+import { serveDashboard } from "./dashboard-server.ts";
+import { openLibrarySplit, showProjectLibrary } from "./library.ts";
+import { openChat, parkChat } from "./rex.ts";
+import { adoptCoordinator, createProjectHome, exposeBlock, focusProjectChat, type RexLocation } from "./rex-home.ts";
 import { coordinatorPlaybook, managementTools, registerCoordinator, workerPlaybook } from "./coordinator.ts";
 import { browseProjects, type ProjectView } from "./project-screen.ts";
 import { confirmedWorkerText, projectSnapshot } from "@rwjblue/pi-projects-worker/work";
-import { pendingReports } from "./inbox.mjs";
-import { exactArguments, expect, uuid, workerRequest } from "@rwjblue/pi-projects-worker/durable-protocol";
-import { handoffHeader, reportHeader, visibleHandoffs } from "./inbox-view.mjs";
+import { pendingReports } from "./inbox.ts";
+import { exactArguments, expect, uuid, workerRequest, type WorkerCommand } from "@rwjblue/pi-projects-worker/durable-protocol";
+import { handoffHeader, reportHeader, visibleHandoffs } from "./inbox-view.ts";
 import { confirmDispatch } from "./dispatch-ui.ts";
 import { terminalText } from "./tui-parts.ts";
 import { browseHandoffs, confirmHandoff, type HandoffView } from "./handoffs-ui.ts";
 import { handoffLimit, type HandoffRequest } from "@rwjblue/pi-projects-worker/handoffs";
-import { chatTranscript, resumePath, savedTranscript } from "./resume.mjs";
+import { chatTranscript, resumePath, savedTranscript } from "./resume.ts";
 import { createCompletionReview } from "./completion-review.ts";
 import type { CompletionCandidate } from "@rwjblue/pi-projects-worker/completions";
 
@@ -30,6 +30,7 @@ type Registry = ReturnType<typeof openRegistry>;
 type Chat = NonNullable<ReturnType<Registry["get"]>>;
 
 const extension = fileURLToPath(import.meta.url);
+const boardEntry = fileURLToPath(new URL(`./board${extname(extension)}`, import.meta.url));
 const inboxType = "pi-project-inbox";
 const modelTools = [...managementTools, "project_report", "project_handoff"];
 const help = "/project new <slug> · create|join <slug> · close · reopen <slug> · library [slug]\n" +
@@ -44,7 +45,7 @@ export default function projects(pi: ExtensionAPI) {
   let id: string;
   let timer: ReturnType<typeof setInterval> | undefined;
   let turnFailed = false;
-  let completionTurn: { candidate?: CompletionCandidate; completed: boolean; receipt?: string } | undefined;
+  let completionTurn: { candidate?: CompletionCandidate | undefined; completed: boolean; receipt?: string | undefined } | undefined;
   let uiPrompt = false;
   let projectCommands = 0;
   let closeBoard: (() => void) | undefined;
@@ -213,17 +214,17 @@ export default function projects(pi: ExtensionAPI) {
   });
   pi.on("ui_prompt_end", () => { uiPrompt = false; db?.prompt(id, owner, null); });
 
-  const rex = async (args: string[]) => {
+  const rex = async (args: string[]): Promise<unknown> => {
     const result = await pi.exec("rex", ["--autostart=false", "--timeout", "4s", ...args], { timeout: 5000 });
     if (result.code !== 0) throw new Error(line(result.stderr || `Rex failed (${result.code})`));
     return args.includes("--json") || args[0] === "api" ? JSON.parse(result.stdout) : {};
   };
 
   function launch(row: Chat, ctx: ExtensionContext, options: {
-    targetSession?: string; label?: string; fresh?: boolean;
+    targetSession?: string | undefined; label?: string; fresh?: boolean;
   } = {}, store = requireStore()) {
     return openChat({ exec: rex, chat: row, anchor: process.env.REX_BLOCK,
-      extension, node: process.execPath, cli: resolve(process.argv[1]), agentDir: getAgentDir(),
+      extension, node: process.execPath, cli: resolve(process.argv[1]!), agentDir: getAgentDir(),
       registryDir: dirname(store.file), registryFile: store.file, sessionDir: ctx.sessionManager.getSessionDir(),
       begin: store.beginOpen, get: store.get, launch: `${options.fresh ? "manual-new." : ""}${randomUUID()}`, focus: false, ...options });
   }
@@ -241,14 +242,15 @@ export default function projects(pi: ExtensionAPI) {
     const draft = await ctx.ui.editor(`Continue ${chat.title} on ${task.title} (within original scope)`);
     if (!draft?.trim() || db !== store) return "Continuation cancelled.";
     const text = confirmedWorkerText(draft);
-    const answer = Boolean(view.question);
+    const question = view.question;
     const access = chat.mode === "read-only" ? "read-only" : "writable, not sandboxed";
-    const approved = await confirmHandoff(ctx, { label: chat.title, action: `${answer ? "Answer" : "Follow up"} (${access})`,
-      note: `Task: ${task.title}\nCheckout: ${chat.cwd}\n\n${answer ? `Question: ${view.question.args.note}\n\n` : ""}${text}` }, undefined,
+    const approved = await confirmHandoff(ctx, { label: chat.title, action: `${question ? "Answer" : "Follow up"} (${access})`,
+      note: `Task: ${task.title}\nCheckout: ${chat.cwd}\n\n${question ? `Question: ${question.args.note}\n\n` : ""}${text}` }, undefined,
       close => { closeBoard = close; });
     if (!approved || db !== store) return "Continuation cancelled.";
-    const command = { id: randomUUID(), worker, kind: answer ? "answer" : "follow-up", expected: expect(view),
-      data: answer ? { answer: text } : { text } };
+    const base = { id: randomUUID(), worker, expected: expect(view) };
+    const command: WorkerCommand = question ? { ...base, kind: "answer", data: { answer: text } }
+      : { ...base, kind: "follow-up", data: { text } };
     store.durable.save(command, { parent: coordinator, owner, revision: task.updated });
     try {
       const receipt = await workerRequest(store.file, { op: "apply", id: command.id });
@@ -280,7 +282,7 @@ export default function projects(pi: ExtensionAPI) {
     if (!coordinator.attached) chatTranscript(coordinator);
     let home = store.work.home(slug);
     if (home.session) {
-      const { sessions } = await rex(["ls", "--json"]);
+      const { sessions } = await rex(["ls", "--json"]) as { sessions: { session_id: string }[] };
       if (!Array.isArray(sessions)) throw new Error("Rex did not return a session list.");
       if (!sessions.some((session) => session.session_id === home.session)) {
         store.work.forgetHome(slug, home.key, home.session);
@@ -306,7 +308,7 @@ export default function projects(pi: ExtensionAPI) {
     const coordinator = coordinatorOf(slug, store);
     const anchor = ctx.mode === "tui" ? process.env.REX_BLOCK : undefined;
     if (!anchor) return switchChat(coordinator, ctx, store);
-    const before = await rex(["block", "inspect", "-s", anchor, "--json", "--", anchor]);
+    const before = await rex(["block", "inspect", "-s", anchor, "--json", "--", anchor]) as RexLocation;
     const { block } = await ensureHome(slug, ctx, store);
     ctx.ui.notify(await focusProjectChat({ exec: rex, block, anchor, fromSession: before.session_id }), "info");
     return true;
@@ -423,7 +425,7 @@ export default function projects(pi: ExtensionAPI) {
     if (value !== "on" && value !== "off") throw new Error("Use /project notifications on|off.");
     if (ctx.mode !== "tui") throw new Error("Change notifications in the coordinator's Pi terminal.");
     const store = requireStore();
-    // Pi can reload this command while retaining an older native registry.mjs.
+    // Pi can reload this command while retaining an older native registry.ts.
     const completions = store.completions;
     if (!completions) throw new Error("Pi kept an older Projects registry. Quit Pi and resume this chat to finish the upgrade.");
     const enabled = completions.setting(id, owner);
@@ -562,7 +564,7 @@ export default function projects(pi: ExtensionAPI) {
         .filter((action) => action.startsWith(prefix)).map((action) => ({ value: action, label: action }));
       const [, action, name] = /^(join|reopen|library|coordinator)\s+([^\s]*)$/.exec(prefix) ?? [];
       if (action) return db?.work.projects()
-        .filter((project) => project.name.startsWith(name) && (action === "library" ||
+        .filter((project) => project.name.startsWith(name!) && (action === "library" ||
           (action === "reopen") === (project.archivedAt != null)))
         .map((project) => ({ value: `${action} ${project.name}`, label: project.name })) ?? [];
       return actions.filter((action) => action.startsWith(prefix)).map((action) => ({ value: action, label: action }));
@@ -585,7 +587,7 @@ export default function projects(pi: ExtensionAPI) {
             if (!uuid(value)) throw new Error(`Use /project ${action} <saved-command-id>.`);
             const saved = store.durable.intent(value);
             const chat = saved && store.get(saved.command.worker);
-            if (!chat?.durable || chat.parent !== id) throw new Error("That command does not belong to this coordinator.");
+            if (!saved || !chat?.durable || chat.parent !== id) throw new Error("That command does not belong to this coordinator.");
             await ensureWorkerHost(store.file, getAgentDir());
             const receipt = await workerRequest(store.file, { op: "receipt", worker: chat.id, id: value });
             if (receipt || action === "receipt") {
@@ -696,7 +698,7 @@ export default function projects(pi: ExtensionAPI) {
             await rex(["split", "--json", "-b", process.env.REX_BLOCK, "--split=right", "--ratio", "35",
               "--label", "Pi Projects", "--focus=false", "--shell=none",
               "--env", `PI_PROJECTS_DIR=${dirname(resolve(defaultFile()))}`,
-              "--", process.execPath, fileURLToPath(new URL("./board.mjs", import.meta.url)), "--watch",
+              "--", process.execPath, boardEntry, "--watch",
               ...(scope ? [`--project=${scope}`] : [])]);
             return;
           }
@@ -774,7 +776,7 @@ export default function projects(pi: ExtensionAPI) {
                 const choice = await ctx.ui.select("Review this worker request", ["Cancel", "Review and approve", "Review and deny"]);
                 if (db !== store || id !== chat || !choice || choice === "Cancel") break;
                 const outcome = await workerDecisions.decide(action.id, action.question, { allow: choice === "Review and approve" }, undefined, ctx);
-                message = outcome.content[0].text;
+                message = outcome.content[0]!.text;
                 break;
               }
               case "park": {

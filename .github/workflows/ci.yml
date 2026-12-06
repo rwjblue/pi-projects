@@ -35,10 +35,13 @@ jobs:
           cache: true
           mise_env: ${{ matrix.node == '22.19.0' && 'node22' || '' }}
       - run: npm ci --ignore-scripts
+      - run: npm run typecheck
       - run: npm run test:release
       - run: npm test --workspace @rwjblue/pi-projects
       - if: runner.os != 'Windows'
         run: npm test --workspace @rwjblue/pi-projects-worker
       - run: npm install --prefix .pi-cli --ignore-scripts --no-package-lock "@earendil-works/pi-coding-agent@$PI_VERSION"
       - run: node packages/projects/test/coordinator-resume-smoke.mjs "$PI_CLI"
+      - if: runner.os != 'Windows'
+        run: bash scripts/check-link.sh
       - run: npm run test:package -- "$PI_CLI"

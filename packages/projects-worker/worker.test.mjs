@@ -7,8 +7,8 @@ import { setTimeout as delay } from "node:timers/promises";
 import { test } from "node:test";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxProvider, fauxAssistantMessage as say, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
-import { openWorker } from "./worker.mjs";
-import { expect, POLICY, workspace } from "./durable-protocol.mjs";
+import { openWorker } from "./worker.ts";
+import { expect, POLICY, workspace } from "./durable-protocol.ts";
 
 const call = (name, args) => say(fauxToolCall(name, args), { stopReason: "toolUse" });
 async function fixture(t, mode, responses) {
