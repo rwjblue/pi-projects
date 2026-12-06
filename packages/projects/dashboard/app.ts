@@ -251,7 +251,7 @@ function renderOverview() {
       const item = el("li");
       const link = button("overview-link", undefined, () => openRecord("tasks", task), `blocker:${task.id}`);
       link.append(el("strong", "", task.title), el("span", "", `${task.project} · ${task.needsYou.length
-        ? `${quantity(task.needsYou.length, "worker")} ${task.needsYou.length === 1 ? "needs" : "need"} you`
+        ? `${quantity(task.needsYou.length, "chat")} ${task.needsYou.length === 1 ? "needs" : "need"} you`
         : "Blocked"}`));
       if (task.nextAction) link.append(el("span", "preview", task.nextAction));
       item.append(link);
@@ -420,7 +420,7 @@ function related<T extends BoardRecord>(title: string, next: View, records: read
   return [el("h3", "detail-label", title), list];
 }
 function workerLinks(taskId: string | null, exclude?: string) {
-  return related("Linked workers", "overview", (taskId ? workers.get(taskId) ?? [] : []).filter(({ id }) => id !== exclude),
+  return related("Linked chats", "overview", (taskId ? workers.get(taskId) ?? [] : []).filter(({ id }) => id !== exclude),
     (row) => row.reportState === "needs-you" ? "Needs you" : undefined);
 }
 function detailField(label: string, text: string | null) {
@@ -446,10 +446,10 @@ function chatDetail(row: BoardChat) {
   const group = groupBoard([row]).find(({ total }) => total);
   const content: HTMLElement[] = [el("p", `status ${group?.key ?? ""}`, stateLabels[row.state])];
   if (row.note) content.push(el("p", "note", row.note));
-  if (row.reportNote && row.reportNote !== row.note) content.push(...detailField("Last worker report", row.reportNote));
+  if (row.reportNote && row.reportNote !== row.note) content.push(...detailField("Last chat report", row.reportNote));
   content.push(properties([
     ["Project", row.project ?? "Unfiled"],
-    ["Chat", row.project && !row.parent ? "Coordinator" : row.mode === "read-only" ? "Read-only worker" : "Pi session"],
+    ["Chat", row.project && !row.parent ? "Coordinator" : "Pi session"],
     ["ID", short(row.id)], ["Attachment", row.attached ? "Open in Pi" : "Closed"],
     ["Checkout", row.cwd], ["Updated", date.format(row.updated)],
   ]));
@@ -471,7 +471,7 @@ function taskDetail(task: TaskCard) {
   const content: HTMLElement[] = [el("p", `status ${statusColors[task.effective]}`, taskLabels[task.effective])];
   if (task.needsYou.length) {
     const count = task.needsYou.length;
-    content.push(el("p", "blocker-note", `${quantity(count, "linked worker")} ${count === 1 ? "needs" : "need"} you.${task.status !== "blocked"
+    content.push(el("p", "blocker-note", `${quantity(count, "linked chat")} ${count === 1 ? "needs" : "need"} you.${task.status !== "blocked"
       ? ` Recorded status: ${taskLabels[task.status]}.` : ""}`));
   }
   content.push(properties([["Project", task.project], ["ID", short(task.id)], ["Owner", task.owner], ["Updated", date.format(task.updated)]]),

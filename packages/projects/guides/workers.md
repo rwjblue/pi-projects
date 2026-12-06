@@ -1,127 +1,98 @@
-# Local Durable workers
+# Run a verified worker assignment
 
-The worker host owns execution and each worker’s SQLite history. The standalone
-terminal client uses `pi-tui` over a private Unix socket. The native Pi extension
-still owns coordinators, manual chats, the board, and Rex layout. There is no
-native worker fallback, transcript import, ambient extension or MCP loading,
-remote worker transport, or automatic supervisor.
+Choose your permissions and submit the assignment once. The coordinator
+can give each worker a narrower tool set, but can't broaden the launch's
+authority. A worker handles execution and verification without another
+dispatch or tool approval. Questions about the work still come to you.
 
-## Start the host
+## Launch
 
-On macOS or Linux, Projects starts the host automatically on the first
-dispatch, worker attach, or direct coordinator action on a worker. Installing
-Projects, opening the coordinator, and browsing the board do not start it.
-One host serves each local registry and stays up when you close Pi or Rex.
-After a crash, the next worker interaction can start a host, but interrupted
-turns still need explicit recovery.
-
-The host uses the Pi profile of the process that started it. Models must be
-configured in Pi's normal model settings; extension providers are not loaded.
-Use the same profile and `PI_PROJECTS_DIR` for each Pi process that works on a
-shared board. If you use a custom registry, use that directory for dashboards
-too. If a socket path is too long, choose a shorter private local directory.
-Windows supports the native board and chats, not the Unix-socket worker host.
-
-The private `worker-host.log` next to the registry records startup errors and
-the host PID. To stop the host for backup, upgrades, or changed model settings,
-verify the current PID and command with `ps -p PID -o command=`, then send
-`kill -TERM PID`. Projects won't stop an older host for you: it may still be
-serving workers. The next direct worker interaction starts the installed
-version. No restart changes the registry or moves histories.
-
-## Choose access at dispatch
-
-| `project_delegate` access | Behavior |
-| --- | --- |
-| `read-only` (default) | Read and report without writable tools. |
-| `write` | Ask a person about each exact writable tool call. Existing grants stay in this mode. |
-| `reviewed` | A separate, tool-free coordinator model request reviews each exact writable call against the approved brief and `reviewInstructions`. Escalations wait for a person. |
-| `full` | The exact dispatch confirmation grants the listed tools for this assignment without another prompt on each call. |
-
-`reviewed` and `full` are explicit choices, including for batches. The whole
-brief, review instructions, and tools are shown before consent. The native
-coordinator's active `read`, `write`, `edit` and `bash` tools bound the worker's
-built-in tool list at dispatch. This is not inheritance of native extension
-hooks, shell restrictions, or a sandbox. If you rely on such restrictions,
-use read-only or manual review, not an unsandboxed grant. Later permission
-changes do not rewrite existing grants; stop the assigned run if needed.
-
-Only a parked permission request starts a background review, not a normal
-report or a worker's question for a person. With the host running, review can
-proceed without the coordinator tab. It sends the approved brief, review
-instructions, checkout, and exact tool arguments to the assigned model; it
-never sends the coordinator transcript or grants it tools. The decision and
-reason appear in `/projects` details without adding a chat turn. Failed or
-interrupted reviews are not retried automatically. A person can review or deny
-the current exact request from the worker's **Actions** menu in `/projects`.
-A still-actionable escalation goes to the same
-[coordinator inbox](dashboard.md#automatic-worker-updates) as worker questions
-and results. This inbox does not decide parked requests; the original human
-approval or dispatch grant still controls them. When upgrading, restart an
-older host explicitly.
-
-## Research over captured text
-
-Research is currently exercised only by test fixtures. The standard host
-does not advertise or accept it.
-
-In a fixture, the coordinator can propose `project_delegate_research` for one worker. Supply
-one to four named literal text inputs, not paths. Open **Inspect** and read the
-exact brief, the text, and the model provider, API, and base URL before approving.
-Approve only text you are willing to send to that model and retain in the
-private Projects databases. The worker cannot pick new sources. Use an in-flight
-task: editing the task, archiving its project, replacing its checkout, or changing
-the model destination prevents further use of that grant. Stop and discard remain
-available for an interrupted run.
-
-The model sees `codemode` and `project_report`. A script can call
-`await tools.research_text({ id: "notes" })` over an approved input, but can't
-read a path, run shell, write files, use another model, report directly, or use
-MCP. Script output is text-only and bounded; script stores and images aren't
-saved. These restrictions apply to the research profile, not to the host
-account or ordinary workers. MCP is not available in this profile.
-
-## Commands and recovery
-
-- **Enter** in `/projects` opens the saved worker’s terminal in Rex. Inspection
-  and reconnect only read state and history.
-- Enter sends a turn. `/steer TEXT` targets the current run at its next tool
-  boundary; if that run ends first the receipt says **expired; not sent**.
-  `/follow-up TEXT` explicitly starts a new turn after the active one, or now
-  if idle. Steers never turn into follow-ups on their own.
-- `/answer TEXT`, `/allow` and `/deny` preview the exact pending decision.
-  The coordinator can also ask for exact approval and relay an answer or tool
-  decision without opening a pane. Use PgDn to review long previews; the client
-  enables confirmation only after the complete preview has been displayed in
-  the current layout. A competing or expired decision is rejected.
-- `/stop` targets the current run; `/detach`, Ctrl+D and closing or parking the
-  Rex pane do not stop it. PgUp/PgDn scroll the transcript or approval details.
-- For a lost reply, check the original command ID with `/receipt ID` (client) or
-  `/project receipt ID` (coordinator). `/deliver ID` or `/project deliver ID`
-  explicitly re-delivers only the original saved intent, subject to its deadline,
-  revision and authority; an existing receipt never restarts execution.
-- On restart, interrupted workers are opened paused. `/recover` explicitly
-  resumes the original run; an unanswered parked question can be answered
-  directly. If a write, edit or shell call may already have happened, inspect
-  the checkout/external state before `/discard`. Recovery will not repeat such
-  an effect automatically. Stop and discard cannot undo completed effects or
-  guarantee that an external subprocess stopped.
-
-The worker's checkout is **not a sandbox**. Ordinary read-only exposes only
-`read` and `project_report`. Writable tools run with the host account's access, not
-filesystem or network isolation. In `reviewed` mode a model is a reviewer,
-not a security boundary. Keep the registry private: its history, tool output,
-review decisions and saved intents can contain sensitive data.
-
-## Test
+Run this install's `pi-projects` binary on macOS or Linux in a shell
+(including a Rex terminal pane), not inside an existing Pi chat. Run
+`pi-projects launch --help` for the options.
 
 ```sh
-npm test --workspace @rwjblue/pi-projects-worker
-npm run test:package -- /absolute/path/to/pi/dist/bundle/cli.js /absolute/path/to/rex
+pi-projects launch \
+  --store "$HOME/.local/state/preview-check" \
+  --cwd "$PWD" --preset inspect --minutes 45 \
+  --url 'https://model.example.com/v1/chat/completions' --model example-model \
+  --objective 'Check the preview configuration and report what still needs a decision.'
 ```
 
-The unit/integration tests use scratch data and a faux provider. The Rex smoke
-uses a real disposable server, Unix endpoint, PTYs and a scripted loopback model;
-it does not need live credentials. The host crash test kills the actual writer
-while parked, after accepting an answer before acknowledgment, and after an
-approved scratch effect before its result, then checks restart and deduplication.
+The store must be a new directory path outside the checkout, with an
+existing parent and a short enough path for a Unix socket. Use a trusted,
+exact Chat Completions URL and model ID. Requests are text-only and
+non-streaming; HTTP is accepted only for loopback IPs. If the endpoint
+requires authentication, set `PI_PROJECTS_MANAGED_KEY` to a literal value
+in the launch environment. No Pi profile, extensions, hooks, MCP, OAuth,
+executable auth, or alternate model routes are loaded. Failed sends aren't
+silently retried, and redirects are refused.
+
+| Choose | What the coordinator and workers can use |
+| --- | --- |
+| **Inspect** (`--preset inspect`) | Bounded regular UTF-8 text reads and in-scope project tools. It does **not** restrict reads to the checkout. |
+| **Local tools** (`--preset local`) | `read`, `edit`, `write`, and `bash`, plus project tools. **Not a sandbox.** Bash has your account's access. It can change Projects state, use local credentials, and send data. Use it only for work you trust with that access. |
+| `--tools read,edit` | A smaller native subset of the chosen preset. `--tools=''` leaves project controls but no native tools. `edit` itself reads the file; excluding `read` does not prevent all reads. |
+| `--no-tools` | No model-facing tools, including dispatch and automatic worker updates. |
+
+Native edit and write use bounded text files inside the checkout; new
+files go into existing directories. They reject special files, final
+symlinks, hard-link aliases, and managed, profile, dependency, and VCS
+state. These checks assume trusted same-account code, not hostile processes
+racing filesystem operations. Neither the checkout nor a worktree confines
+Bash. Keep pushes, publishes, and sends as separate operator decisions.
+
+## Check work or intervene
+
+The launch's `/projects` board shows the operator objective, checkout,
+model destination, tool ceiling, expiry, and worker status. `/stop WORKER_ID`
+closes one worker's authority; `/revoke` closes the whole launch. This
+blocks the **next** tool call or model send; it can't undo an already
+admitted effect. `needs-you` shows a parked question. A `ready` or `done`
+report is a draft until its matching run settles successfully. Only
+successfully settled reports reach the coordinator, and an automatic
+summary cannot launch work or invoke native tools.
+
+Use the local CLI from another terminal. Copy the full worker, question, and
+run IDs from status or inspect:
+
+```sh
+pi-projects status --store "$store"
+pi-projects inspect --store "$store" --worker "$worker"
+pi-projects narrow --store "$store" --tools read
+pi-projects answer --store "$store" --worker "$worker" \
+  --question "$question" --text 'Use the preview environment.'
+pi-projects steer --store "$store" --worker "$worker" \
+  --run "$run" --text 'Include the exact check output.'
+```
+
+Narrowing closes workers whose original tools no longer fit. Steering can
+reach the exact live run at a post-tool boundary; it won't turn into a new
+prompt after the run ends. There is no Send or queued Follow-up. One
+managed worker with mutation tools or Bash can hold the checkout's writer
+slot on this host. Inspectors can work alongside it. This doesn't
+arbitrate with coordinator edits, separate launches, or other processes.
+
+## Close or recover
+
+Quit with `/quit` or close the terminal. Admitted workers can finish while
+detached until their original expiry. Answers and steering don't extend it.
+The coordinator is in memory: there is no Rex reopen, Pi resume, reload, or
+`/project create` path back in. To change the assignment or destination,
+revoke the old launch and use a new store. Projects won't load old context,
+worker reports, or handoffs into that session. This doesn't stop you from
+re-entering text or prevent tool reads or shell egress.
+
+If the host exits unexpectedly, use `pi-projects cleanup --store "$store"`.
+It can inspect and settle interrupted runs, never re-arm them. Check
+`status` before acting on any unconfirmed result; don't repeat an unconfirmed
+dispatch. An unsettled tool or model send holds its slot. Stop the run,
+inspect possible effects, then acknowledge the exact operation with
+`pi-projects discard --store "$store" --worker "$worker" --marker "$marker"`.
+This releases its slot, not the effect, and does not replay it.
+Use `pi-projects shutdown --store "$store"` when no work remains.
+
+This is the only way to run workers. Ordinary project chats, tasks, library,
+and handoffs remain available. Old worker tabs, grants, approvals, and
+captured-text research are not reopened or imported. Stop any older host
+with its matching install before sharing its checkout.

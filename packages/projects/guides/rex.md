@@ -12,55 +12,34 @@ existing chat into the project's Coordinator tab instead, use
 `/project create release`. If automatic app selection isn't available,
 switch to the named session in Rex.
 
-Use `/project coordinator` from a worker, or `/project coordinator release`
+Use `/project coordinator` from a project chat, or `/project coordinator release`
 from another project. On the board, **c** jumps to your Coordinator and
 **g** jumps to the selected project’s Coordinator. Both focus a live chat
 or restore the saved Coordinator as the first tab.
 If the Rex session is gone, it creates the session again.
 
-## Send work and drop in on a worker
-
-Ask the coordinator to break an outcome into independent checks. It gives
-each worker a brief, links it to the task, and starts it without opening
-a tab. Read-only workers use read and report tools and need no approval.
-For writable workers on one task and checkout, Pi shows one approval with
-the worker names, task, and canonical checkout. Press **i** to inspect the
-exact briefs, **y** to approve, or **Enter** to cancel by default. Approval
-covers only that dispatch. Writable workers must also get approval for each
-exact write, edit, or shell call. Neither mode is a sandbox.
+## Use the project session
 
 | To do this | Use this |
 | --- | --- |
-| Read a worker's report and related task | Select the chat in `/projects` and press **Space** |
-| Talk to a worker directly | Press **Enter** on the worker in the list to open its original saved chat or focus its live tab |
-| Send an approved follow-up to a closed worker | Select it in `/projects` and press **Shift+C**, or run `/project continue <worker-id>` from its Coordinator |
-| Hide or detach without stopping | **p** on the board, or Ctrl+D in the Durable terminal. Manual Pi chats still support `/project park`. |
-| Start a manual worker | `/project worker <name>` or **n** on the coordinator’s board. **n** on an open task links the new worker to it. |
+| Read a chat report and related task | Select the chat in `/projects` and press **Space** |
+| Open a saved project chat | Press **Enter** on the chat to resume it or focus its live tab |
 | Open the live Library to the right (or in your browser) | `/project library` or **w** on the board |
 | Add a live terminal sidebar to this tab | `/project split` or `/project split all` |
-| Finish a project | Quit all its workers, then `/project close` in the Coordinator; use `/project reopen <slug>` to resume |
+| Finish a project | Quit its other chats, then `/project close` in the Coordinator; use `/project reopen <slug>` to resume |
 
-The terminal sidebar is read-only: it keeps blockers, interruptions, results, and
-in-flight work visible, including task blockers that have no worker yet.
-Use Rex’s Go to Anything and pane history for tabs that are already visible.
-Use `/projects` for hidden or closed chats and their reports.
+The sidebar shows blockers, interruptions, results, and in-flight work.
+Use Rex's Go to Anything and pane history for already-visible tabs, or
+`/projects` for hidden or closed chats.
 
-### Talk to the same worker
+## Run workers from a Rex pane
 
-Background dispatch does not create a Rex pane. **Enter** opens the standalone
-terminal for the same Durable conversation, or focuses its existing pane.
-It catches up on saved messages and shows live output without sending a prompt.
-Closing or parking only detaches the terminal. Use `/stop` to stop the run.
-
-Reply with `/answer` in the worker terminal, or give the coordinator a decision
-and approve the exact answer it proposes. For a follow-up to the same worker,
-use `/follow-up` in the terminal or **Shift+C** on the board. Neither
-coordinator action opens a worker pane. A done task must be reopened before
-continuing. A report is never permission to start work.
-
-See [worker commands and recovery](workers.md) for reconnecting,
-checking receipts, and handling uncertain effects. Native manual chats still
-open by saved transcript and do not become Durable workers.
+Start [`pi-projects launch`](workers.md) in a shell pane. It doesn't use
+the existing Pi coordinator tab or open individual worker tabs. Check its
+own `/projects` board, or use the local controls from another shell.
+Closing the launch's pane detaches it; already admitted workers retain
+only their original time and tools. Opening the same launch again is
+refused. Ordinary Pi chats still resume by transcript.
 
 ## Leaf Library split
 

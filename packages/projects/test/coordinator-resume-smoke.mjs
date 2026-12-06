@@ -3,16 +3,19 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { createRequire } from "node:module";
 import { withRpc } from "./rpc-fixture.mjs";
 
-assert.ok(process.argv[2], "Usage: node test/coordinator-resume-smoke.mjs <Pi CLI JS path> [package directory]");
+assert.ok(process.argv[2], "Usage: node test/coordinator-resume-smoke.mjs <Pi CLI JS path> [package directory] [installed agent dir]");
 const cli = resolve(process.argv[2]);
 const source = process.argv[3] ? resolve(process.argv[3]) : fileURLToPath(new URL("..", import.meta.url));
 const cwd = realpathSync(mkdtempSync(join(tmpdir(), "pi coordinator resume ")));
-const env = { ...process.env, PI_CODING_AGENT_DIR: join(cwd, "agent"), PI_PROJECTS_DIR: join(cwd, "state") };
+const installedAgent = process.argv[4];
+const env = { ...process.env, PI_CODING_AGENT_DIR: installedAgent ?? join(cwd, "agent"), PI_PROJECTS_DIR: join(cwd, "state") };
 for (const key of ["REX_BLOCK", "REX_SERVER", "PI_PROJECTS_LAUNCH"]) delete env[key];
-const { openRegistry } = await import("@rwjblue/pi-projects-worker/registry");
+const resolveRegistry = createRequire(join(source, "package.json")).resolve("@rwjblue/pi-projects-worker/registry");
+const { openRegistry } = await import(pathToFileURL(resolveRegistry));
 const store = openRegistry({ file: join(env.PI_PROJECTS_DIR, "durable-board.sqlite") });
 const slug = "release";
 const id = "00000000-0000-4000-8000-000000000001";
@@ -42,26 +45,26 @@ function refused(args, reason) {
 }
 
 try {
-  execFileSync(process.execPath, [cli, "install", source], { cwd, env });
+  if (!installedAgent) execFileSync(process.execPath, [cli, "install", source], { cwd, env });
   writeFileSync(path, transcript(id));
   writeFileSync(launcherPath, transcript(other));
   claim(id, path);
   store.attach(slug, id, true);
   const task = store.work.saveTask(id, "fixture", { title: "Remembered task", outcome: "Verify the preview rollout" });
-  const worker = store.reserve({ parent: id, key: "verify", title: "Preview check", task: task.id, mode: "read-only" });
-  const workerPath = join(cwd, "worker.jsonl");
-  writeFileSync(workerPath, transcript(worker.id));
-  claim(worker.id, workerPath);
-  store.report(worker.id, "fixture", "ready", "Preview checks passed");
-  store.release(worker.id, "fixture");
+  const chat = "00000000-0000-4000-8000-000000000003";
+  const chatPath = join(cwd, "joined-chat.jsonl");
+  writeFileSync(chatPath, transcript(chat));
+  claim(chat, chatPath);
+  store.attach(slug, chat);
+  store.report(chat, "fixture", "ready", "Preview checks passed");
+  store.release(chat, "fixture");
   store.release(id, "fixture");
 
   function assertProject() {
     assert.equal(store.project(slug).coordinator, id);
     assert.deepEqual(store.work.tasks(slug), [task]);
-    assert.deepEqual(store.list(slug).map((row) => row.id).sort(), [id, worker.id].sort());
-    assert.equal(store.get(worker.id).task, task.id);
-    assert.equal(store.get(worker.id).reportNote, "Preview checks passed");
+    assert.deepEqual(store.list(slug).map((row) => row.id).sort(), [id, chat]);
+    assert.equal(store.get(chat).reportNote, "Preview checks passed");
   }
 
   claim(other, launcherPath); // This Pi cannot own the launcher chat.
@@ -93,10 +96,6 @@ try {
   await refused(["--no-session"], /launch pending/);
   assert.equal(store.beginOpen(id, "another"), false, "the original launch is still pending");
   store.cancelOpen(id, "rex-pending");
-
-  claim(worker.id, workerPath);
-  await refused(["--session", workerPath], /rather than switching out of a read-only worker/);
-  store.release(worker.id, "fixture");
 
   const cancelExtension = join(cwd, "cancel-switch.ts");
   writeFileSync(cancelExtension, 'export default (pi) => pi.on("session_before_switch", () => ({ cancel: true }));\n');

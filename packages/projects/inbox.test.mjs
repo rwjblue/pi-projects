@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { pendingReports } from "./inbox.ts";
+import { humanInbox, inboxType } from "./inbox.ts";
 import { handoffHeader, reportHeader, visibleHandoffs } from "./inbox-view.ts";
 
 test("historical mixed inbox messages render only their addressed, receipted handoffs", () => {
@@ -13,24 +13,25 @@ test("historical mixed inbox messages render only their addressed, receipted han
   assert.equal(visibleHandoffs(reports + "\n\n" + handoffs, ["other"]), "");
 });
 
-test("inbox brings in only unseen reports from focused chats in the coordinator's project", () => {
-  const child = { id: "a", parent: "root", title: "Audit", state: "working", reportState: "needs-you", reportNote: "Which parser?", reportId: "ask-a" };
-  const rows = [
-    { ...child, id: "other", parent: "other-root", reportId: "other-ask" },
-    { ...child, id: "b", reportState: "ready", reportId: "result-b" },
-    { ...child, id: "c", reportNote: null, reportId: null },
-    child,
-  ];
-  assert.deepEqual(pendingReports(rows, "root", ["result-b"]), [
-    { chat: "a", title: "Audit", state: "needs-you", note: "Which parser?", report: "ask-a" },
-  ]);
-});
-
-test("the inbox caps context per turn and the next turn delivers the remainder", () => {
-  const rows = Array.from({ length: 12 }, (_, n) =>
-    ({ id: String(n), parent: "root", title: "Reader", reportState: "ready", reportNote: "Result", reportId: `v${n}` }));
-  const first = pendingReports(rows, "root", []);
-  assert.equal(first.length, 8);
-  const second = pendingReports(rows, "root", first.map((r) => r.report));
-  assert.deepEqual(second.map((r) => r.report), ["v8", "v9", "v10", "v11"]);
+test("the next human turn attaches only addressed handoffs not already in the branch", () => {
+  const handoff = { id: "h2", senderTitle: "Human", senderProject: "release", note: "Checked.", replyTo: null };
+  const store = {
+    inbox: { read: () => assert.fail("No lookup of old worker reports") },
+    handoffs: { pending(id, owner, receipts) {
+      assert.equal(id, "coordinator");
+      assert.equal(owner, "attachment");
+      assert.deepEqual(receipts, ["h1"]);
+      return [handoff];
+    } },
+  };
+  const ctx = { sessionManager: { getBranch: () => [
+    { type: "custom_message", customType: inboxType, details: { handoffs: ["h1", "h1", 4], reports: ["old-worker-receipt"] } },
+    { type: "custom_message", customType: "other", details: { handoffs: ["h2"] } },
+  ] } };
+  const { message } = humanInbox(store, "coordinator", "attachment", ctx);
+  assert.equal(message.customType, inboxType);
+  assert.equal(message.display, true);
+  assert.deepEqual(message.details, { handoffs: ["h2"] });
+  assert.equal(message.content, handoffHeader + JSON.stringify([{ id: "h2", from: "Human", project: "release", note: "Checked.", replyTo: null }], null, 2));
+  assert.equal(humanInbox({ handoffs: { pending: () => [] } }, "coordinator", "attachment", ctx), undefined);
 });

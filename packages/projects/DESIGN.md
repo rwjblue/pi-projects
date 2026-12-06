@@ -1,62 +1,64 @@
 # Pi Projects design
 
-## Durable worker boundary
+## Separate entry points
 
-Native Pi still owns coordinator and manual transcripts. Delegation uses one
-local host, with a SQLite writer lock per board and one Durable conversation
-store per named worker. Rex only places and focuses terminal clients. It has
-no dispatch or resume role in worker execution.
+The Pi extension tracks ordinary saved chats, work records, and handoffs.
+It doesn't expose delegation tools or start a host. The ordinary registry
+retains its previous format for those records, filters legacy worker
+rows, and refuses to attach to a verified launch store. The installed
+package contains no legacy approval engine, native worker launcher, or
+standalone worker client.
 
-The coordinator and terminal save scoped intent in the board before sending a
-command ID over the private socket. The host checks scope, deadline and task
-revision, then checks the expected worker revision and run in the Durable
-transaction that records the receipt. Answers and tool decisions also bind the
-parked question ID and the exact decision data. A replay of the same ID reads
-its receipt rather than resuming work. The board is a projection; it is not
-proof that a command or tool ran.
+`pi-projects launch` is the worker entry point. It binds a fresh private
+SQLite store and Unix socket to the operator objective, canonical checkout
+identity, coordinator, task, tool ceiling, expiry, and model destination.
+The coordinator is an in-memory Pi session constructed with a fixed
+resource loader and certified executors; there is no attach, reload, or
+resume path. The worker host starts a fresh Durable conversation for each
+run, with the pinned objective above the delegated brief. The verified
+native tools in both sessions share executors. They are not an OS sandbox.
+See the [worker guide](guides/workers.md) for the trust model.
 
-Durable's built-in steer inbox can move an unanswered steer across a final
-answer into a new run. Projects instead adds a steer only at the targeted
-run's post-tool boundary and expires it if the run ends first. Explicit
-follow-ups can start a successor. Admission, Stop and successor launch use the
-same host lane, so Stop cannot abort a successor. Opening a recovered store
-never arms its scheduler.
+## Admission and recovery
 
-Before running an approved write, edit or shell call, the tool commits an
-effect marker. If the host dies without a committed tool result, the marker
-blocks resuming that effect. This is not an exactly-once guarantee for the
-external system; the operator reconciles it before discarding the run.
-See [the worker guide](guides/workers.md) for setup and recovery.
+The host holds the store's SQLite writer lock for its lifetime; the
+coordinator reserves immutable worker scopes and dispatch commands in the
+authority ledger. The socket applies a reservation by exact worker and
+dispatch IDs. After claiming preparation, the host checks Durable's
+admission receipt against the saved command before recording start. A
+receipt alone, including one observed after a lost reply, can't arm a
+run. The worker waits for live start before it can send its first request.
 
-## Coordinator inbox
+Run start, closure, and the next native tool or model send are ordered by
+ledger transactions. The live ceiling intersects the launch maximum, the
+installed tools, and the originally requested worker subset. Narrowing
+closes incompatible runs. Admitted operations retain a marker until
+return; closure cannot undo their side effects. One writer slot per
+launch checkout is reserved for managed workers, not coordinator or
+external edits. A restart opens in cleanup mode only; the host never
+replays an interrupted dispatch, tool, or send. If the operation can't be
+confirmed, the operator can reconcile and discard the exact marker.
 
-The worker host projects the board and its typed inbox references in one
-registry transaction. A Durable result must name the input submission that
-settled successfully, not just the report tool task. A blocker must still be
-parked on its original question; requests undergoing a granted review stay
-with that reviewer until resolution or escalation. Native workers publish
-only a successful final tool report. The source receipt deduplicates
-publication. Legacy reports stay passive; older completion-review tables
-are left alone.
+An answer matches the run and sleeping question revision and does not
+renew expiry. Steering appends only at a post-tool boundary of the
+targeted run. Unlike Durable's generic steer queue, it can't become an
+input to a later run. There is no Send or Follow-up route.
 
-Only the attached native coordinator starts a turn. After publication,
-the writer replaces an empty marker in the private registry directory.
-The coordinator subscribes before checking its inbox on attach. Directory
-watch events coalesce; the existing lease heartbeat reconciles at most
-once a minute in case a hint was lost. The database, not the marker, is the
-source of truth. The host skips unchanged projections, and an inbox check
-does not start the host or reopen Pi.
+## Model and report boundary
 
-The coordinator claims a bounded batch against its active lease, current
-worker references and branch receipts. A matching native custom trigger reads
-the batch again at turn start. The marker has no worker text and is filtered
-from model requests. A claim fences one automatic attempt, even after a crash
-or abort. A branch receipt records only that context was delivered, not that
-inference finished or that the operator saw or approved it. The board and
-ordinary user turns remain available.
+The last handoff uses one direct Chat Completions transport with an exact
+URL and model, literal credentials, and no redirects or provider fallback.
+It checks the advertised tools and live grant before making the request.
+No automatic or project-tool path imports context from another launch.
 
-While processing an inbox update, the coordinator can reason over the
-authorized task and use a scoped read-only overview. Neither a worker update
-nor an addressed handoff grants tool or dispatch authority. The inbox adds
-no route back to a worker; human decisions and existing scoped grants still
-use their saved intents and exact receipts.
+`needs-you` is projected while the matching question is parked. A
+`ready` or `done` handback is a draft until the same Durable submission
+settles successfully and the host confirms it under the open run fence.
+The local board, overview, bounded wait, and coordinator updates share that
+projection. An idle attached coordinator may summarize a settled report
+once using only the overview tool. An automatic summary is not
+authorization to invoke native tools or dispatch again.
+
+Ordinary handoffs remain human-addressed, passive messages. The next user
+turn can include unread context by receipt without waking the receiving
+chat. No legacy worker inbox is read.

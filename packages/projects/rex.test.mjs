@@ -3,15 +3,20 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { createServer } from "node:net";
-import { once } from "node:events";
-import { socketPath } from "@rwjblue/pi-projects-worker/durable-protocol";
-import { openChat, parkChat } from "./rex.ts";
+import { openChat } from "./rex.ts";
 
-const chat = { id: "abc", title: "-a; echo hello", cwd: "/with spaces", mode: "read-only", attached: false };
+const chat = { id: "abc", title: "-a; echo hello", cwd: "/with spaces", mode: null, attached: false };
+function savedChat(t) {
+  const dir = mkdtempSync(join(tmpdir(), "project-rex-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, "chat.jsonl");
+  writeFileSync(path, JSON.stringify({ type: "session", id: chat.id }) + "\n");
+  return { ...chat, path };
+}
 const env = { anchor: "block:origin", extension: "/pi/projects.ts", node: "/node", cli: "/pi", agentDir: "/agent" };
 
-test("authenticated Rex route carries a session id and arguments, not a brief or an injected shell command", async () => {
+test("authenticated Rex route resumes a transcript without an injected shell command", async t => {
+  const saved = savedChat(t);
   const calls = [];
   const exec = async (args) => {
     calls.push(args);
@@ -21,14 +26,13 @@ test("authenticated Rex route carries a session id and arguments, not a brief or
   };
   let polls = 0;
   const get = () => ++polls > 1 ? { ...chat, attached: true, block: "block:created" } : chat;
-  await openChat({ ...env, exec, chat, fresh: true, begin: () => true, get, wait: async () => {}, launch: "ticket", focus: false });
+  await openChat({ ...env, exec, chat: saved, begin: () => true, get, wait: async () => {}, launch: "ticket", focus: false });
   const spawn = calls[2];
   assert.deepEqual(calls[1], ["block", "inspect", "-s", "block:origin", "--json", "--", "block:origin"]);
   assert.ok(spawn.includes("--focus=false"));
   assert.ok(spawn.includes("--shell=none"));
-  assert.ok(spawn.includes("--no-mcp"));
-  assert.ok(spawn.includes("--no-approve"));
-  assert.deepEqual(spawn.slice(-5), ["--name", "-a; echo hello", "--session-id", "abc", "--offline"]);
+  assert.ok(spawn.includes("PI_PROJECTS_LAUNCH=abc:ticket"));
+  assert.deepEqual(spawn.slice(-4), ["--extension", env.extension, "--session", saved.path]);
   assert.equal(polls, 2, "the pane alone is not confirmation");
 });
 
@@ -40,7 +44,7 @@ test("a project coordinator is opened by its saved path, never as a blank replac
     if (args.includes("whoami")) return { endpoint: "unix:///rex.sock" };
     return { block_ids: [block] };
   };
-  const coordinator = { ...chat, project: "release", parent: null, path: null, mode: "normal" };
+  const coordinator = { ...chat, project: "release", parent: null, path: null };
   const launch = { ...env, exec, targetSession: "session:home", launch: "ticket", label: "Coordinator" };
   await assert.rejects(openChat({ ...launch, chat: coordinator, begin: () => assert.fail("No launch without a saved transcript") }), /no saved transcript/);
   const dir = mkdtempSync(join(tmpdir(), "project-rex-"));
@@ -68,64 +72,40 @@ test("an existing attachment is focused even if in another Rex session; an unkno
   await assert.rejects(openChat({ ...env, exec, chat: { ...chat, attached: true } }), /outside Rex/);
 });
 
-test("an ambiguous Rex call is reported and not retried", async () => {
+test("an ambiguous Rex call is reported and not retried", async t => {
+  const saved = savedChat(t);
   let attempts = 0;
   const exec = async (args) => {
     if (args.includes("whoami")) return { endpoint: "unix:///rex.sock" };
     if (args.includes("new")) { attempts++; throw new Error("timeout"); }
     return { session_id: "session:x" };
   };
-  await assert.rejects(openChat({ ...env, exec, chat, fresh: true, begin: () => true, launch: "ticket" }), /Check Rex/);
+  await assert.rejects(openChat({ ...env, exec, chat: saved, begin: () => true, launch: "ticket" }), /Check Rex/);
   assert.equal(attempts, 1);
-  await assert.rejects(openChat({ ...env, exec, chat, fresh: true, begin: () => false, launch: "ticket" }), /already/);
+  await assert.rejects(openChat({ ...env, exec, chat: saved, begin: () => false, launch: "ticket" }), /already/);
   assert.equal(attempts, 1);
 });
 
-test("creating a pane without a Pi registry claim is not a successful launch", async () => {
+test("creating a pane without a Pi registry claim is not a successful launch", async t => {
   let launches = 0;
   const exec = async (args) => {
     if (args.includes("whoami")) return { endpoint: "unix:///rex.sock" };
     if (args.includes("new")) { launches++; return { block_ids: ["block:created"] }; }
     return { session_id: "session:x" };
   };
-  const open = { ...env, exec, chat, fresh: true, get: () => chat, wait: async () => {}, launch: "ticket" };
+  const open = { ...env, exec, chat: savedChat(t), get: () => chat, wait: async () => {}, launch: "ticket" };
   await assert.rejects(openChat({ ...open, begin: () => true }), /Pi hasn't attached/);
   await assert.rejects(openChat({ ...open, begin: () => false }), /launch is already pending/);
   assert.equal(launches, 1);
 });
 
-test("an incompatible worker host does not reserve a launch or open a pane", { skip: process.platform === "win32" }, async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), "project-host-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const exec = async (args) => {
-    if (args.includes("whoami")) return { endpoint: "unix:///rex.sock" };
-    assert.fail(`Did not expect Rex command: ${args.join(" ")}`);
-  };
-  const registryFile = join(dir, "board.sqlite");
-  const host = createServer(sock => sock.once("data", () => sock.end('{"ok":true,"value":{"ready":true}}\n')));
-  host.listen(socketPath(registryFile));
-  await once(host, "listening");
-  t.after(() => new Promise(resolve => host.close(resolve)));
-  await assert.rejects(openChat({ ...env, exec, chat: { ...chat, durable: true }, targetSession: "session:home",
-    registryFile, begin: () => assert.fail("Do not reserve a launch") }), /older install.*Stop the old host and retry/);
-});
-
-test("park and reconnect move the same Rex pane instead of launching another Pi", async () => {
-  let placement = "placed";
-  const calls = [];
-  const exec = async (args) => {
-    calls.push(args);
-    if (args.includes("session.detach_block")) placement = "detached";
-    if (args.includes("session.move_block")) placement = "placed";
-    return { session_id: "session:x", block: { placement: args.at(-1) === "block:worker" ? placement : "placed" } };
-  };
-  await parkChat({ exec, block: "block:worker", coordinator: "block:origin" });
-  assert.equal(placement, "detached");
-  await parkChat({ exec, block: "block:worker", coordinator: "block:origin" });
-  assert.equal(calls.filter((args) => args.includes("session.detach_block")).length, 1);
-  await openChat({ ...env, exec, chat: { ...chat, attached: true, block: "block:worker" } });
-  assert.equal(placement, "placed");
-  assert.ok(calls.some((args) => args.includes("session.move_block")));
-  assert.ok(!calls.some((args) => args.includes("new")));
-  assert.deepEqual(calls.at(-1), ["focus", "-s", "session:x", "--", "block:worker"]);
+test("Rex cannot launch or focus a retired worker even if its old pane and transcript exist", async t => {
+  const saved = savedChat(t);
+  for (const mode of ["read-only", "normal"]) {
+    for (const attached of [false, true]) {
+      await assert.rejects(openChat({ ...env, chat: { ...saved, mode, attached, block: "block:old" },
+        exec: () => assert.fail("Retired worker reached Rex"), begin: () => assert.fail("Retired worker reserved a launch") }),
+      /Retired worker chats cannot be opened/);
+    }
+  }
 });

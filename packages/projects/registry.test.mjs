@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { Worker } from "node:worker_threads";
 import { once } from "node:events";
 import { defaultFile, openRegistry } from "@rwjblue/pi-projects-worker/registry";
-import { pendingReports } from "./inbox.ts";
+import { DatabaseSync } from "node:sqlite";
 
 test("the registry honors portable per-user state locations", () => {
   assert.equal(defaultFile({}, "darwin", "/home/person"), "/home/person/.local/state/pi-projects-durable/durable-board.sqlite");
@@ -98,7 +98,7 @@ test("a question stays visible when the tab is closed; detach keeps the transcri
   }
 });
 
-test("registration does not move workers or replace the coordinator", (t) => {
+test("registration does not move project chats or replace the coordinator", (t) => {
   const { store, session } = fixture(t);
   session("root");
   session("other");
@@ -109,29 +109,29 @@ test("registration does not move workers or replace the coordinator", (t) => {
   assert.equal(store.get("other").parent, "root");
 });
 
-test("one manual child is reserved; only the current scoped launch can attach", (t) => {
+test("an ordinary saved chat only resumes with the current scoped launch ticket", (t) => {
   const { store, options, session, advance } = fixture(t);
   session("root");
   store.attach("alpha", "root", true);
-  const task = { parent: "root", key: "manual", title: "Check API", mode: "normal" };
-  const worker = store.reserve(task);
+  const chat = "linked";
+  session(chat);
+  store.attach("alpha", chat);
+  store.release(chat, chat);
   const peer = openRegistry(options);
   try {
-    assert.equal(peer.reserve(task).id, worker.id);
-    assert.throws(() => peer.reserve({ ...task, title: "Different" }), /different/i);
-    assert.equal(store.beginOpen(worker.id, "launch-a"), true);
-    assert.equal(peer.beginOpen(worker.id, "launch-b"), false);
-    peer.cancelOpen(worker.id, "launch-b");
-    assert.equal(session(worker.id, 456, "unreserved"), false);
-    assert.equal(session(worker.id, 123, worker.id, "launch-a"), true);
+    assert.equal(store.beginOpen(chat, "launch-a"), true);
+    assert.equal(peer.beginOpen(chat, "launch-b"), false);
+    peer.cancelOpen(chat, "launch-b");
+    assert.equal(session(chat, 456, "unreserved"), false);
+    assert.equal(session(chat, 123, chat, "launch-a"), true);
     advance(65_000);
-    assert.equal(peer.beginOpen(worker.id, "launch-b"), false, "stale live process must not be replaced");
-    assert.equal(session(worker.id, 456, "other-owner"), false);
-    store.release(worker.id, worker.id);
-    assert.equal(session(worker.id, 123, "replay", "launch-a"), false);
-    assert.equal(peer.beginOpen(worker.id, "launch-b"), true);
-    store.cancelOpen(worker.id, "launch-b");
-    assert.equal(session(worker.id, 123, "cancelled", "launch-b"), false);
+    assert.equal(peer.beginOpen(chat, "launch-b"), false, "stale live process must not be replaced");
+    assert.equal(session(chat, 456, "other-owner"), false);
+    store.release(chat, chat);
+    assert.equal(session(chat, 123, "replay", "launch-a"), false);
+    assert.equal(peer.beginOpen(chat, "launch-b"), true);
+    store.cancelOpen(chat, "launch-b");
+    assert.equal(session(chat, 123, "cancelled", "launch-b"), false);
   } finally { peer.close(); }
 });
 
@@ -186,22 +186,27 @@ test("a new ordinary result keeps a previous explicit report as history, not the
   assert.equal(current.reportNote, "Earlier report");
 });
 
-test("marking a result seen on the board does not withhold the report from the coordinator", (t) => {
-  const { store, session } = fixture(t);
-  session("root");
-  session("worker");
-  store.attach("alpha", "root", true);
-  store.attach("alpha", "worker");
-  store.report("worker", "worker", "ready", "Rollout verified");
-  const { id, updated, reportId } = store.get("worker");
-  assert.equal(store.seen(id, updated, reportId), true);
-  assert.equal(store.get(id).state, "idle");
-  assert.deepEqual(pendingReports(store.list("alpha"), "root", []), [
-    { chat: id, title: "worker", state: "ready", note: "Rollout verified", report: reportId },
-  ]);
-  assert.deepEqual(pendingReports(store.list("alpha"), "root", [reportId]), []);
-  store.report(id, "worker", null);
-  assert.deepEqual(pendingReports(store.list("alpha"), "root", []), []);
+test("legacy native and Durable workers stay on disk but cannot attach or surface", t => {
+  const { store, options, session } = fixture(t);
+  session("coordinator");
+  store.attach("alpha", "coordinator", true);
+  const raw = new DatabaseSync(options.file);
+  try {
+    const insert = raw.prepare(`INSERT INTO chats (id,title,cwd,project,parent,mode,request,report,note,updated)
+      VALUES (?,?,'/example','alpha','coordinator',?,?,'ready','legacy report',1)`);
+    insert.run("old-native", "Native worker", "normal", null);
+    insert.run("old-durable", "Durable worker", "read-only", "old-dispatch");
+    insert.run("old-request", "Legacy intent", null, "old-queued-intent");
+    for (const id of ["old-native", "old-durable", "old-request"]) {
+      assert.equal(store.isRetiredChat(id), true);
+      assert.equal(store.get(id), undefined);
+      assert.equal(store.beginOpen(id, "ticket"), false);
+      assert.equal(session(id), false);
+      assert.throws(() => store.attach("alpha", id), /not registered/);
+      assert.equal(raw.prepare("SELECT note FROM chats WHERE id=?").get(id).note, "legacy report");
+    }
+    assert.deepEqual(store.list("alpha").map(row => row.id), ["coordinator"]);
+  } finally { raw.close(); }
 });
 
 test("a dead owner cannot overwrite the newer attachment", (t) => {

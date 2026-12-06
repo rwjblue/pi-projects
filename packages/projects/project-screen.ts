@@ -8,9 +8,7 @@ import type { Entry, Snapshot, Task } from "@rwjblue/pi-projects-worker/work";
 
 export type ProjectScreenAction =
   | { kind: "home"; project: string }
-  | { kind: "new"; project: string; task?: string | undefined }
-  | { kind: "open" | "park" | "continue"; id: string }
-  | { kind: "decide"; id: string; question: string }
+  | { kind: "open"; id: string }
   | { kind: "handoffs" | "new-project" | "close-project" }
   | { kind: "library"; project?: string | undefined };
 
@@ -59,14 +57,13 @@ function catalog(snapshot: Snapshot) {
 }
 
 export async function browseProjects(ctx: ExtensionCommandContext, {
-  snapshot, current, self, rex, view, seen, onClose, message, archived = false, readOnly = false,
+  snapshot, current, self, rex, view, seen, onClose, message, archived = false,
 }: {
   snapshot: () => Snapshot;
   current: string | null;
   self: string;
   rex: boolean;
   archived?: boolean;
-  readOnly?: boolean;
   view: ProjectView;
   seen: (id: string, updated: number, reportId: string | null) => boolean;
   onClose: (close?: () => void) => void;
@@ -187,30 +184,19 @@ export async function browseProjects(ctx: ExtensionCommandContext, {
     const openLabel = (row?: Worker) => {
       if (!row || archived) return "";
       if (row.id === self) return "Return to chat";
-      if (rex) return row.attached ? row.block ? "Show in Rex" : "" : row.durable || row.path ? "Open chat" : "";
-      return !row.attached && row.path && !readOnly ? "Resume here" : "";
+      if (rex) return row.attached ? row.block ? "Show in Rex" : "" : row.path ? "Open chat" : "";
+      return !row.attached && row.path ? "Resume here" : "";
     };
     const openChat = (row: Worker) => close(row.id === self ? undefined : { kind: "open", id: row.id });
-    const parkable = (row?: Worker) => Boolean(!archived && rex && row?.parent === self && row.block && row.id !== self
-      && row.project && data.projects.get(row.project)?.coordinator === self);
-    const canContinue = (row?: Worker) => Boolean(!archived && row?.parent === self && row.durable &&
-      row.reportId && row.task && data.tasks.get(row.task)?.status !== "done");
     const workerTask = (item?: Item) => item?.kind === "task" ? data.tasks.get(item.id) : undefined;
-    const canNew = (item?: Item) => Boolean(!archived && rex && projectFor(item)?.coordinator === self && workerTask(item)?.status !== "done");
     const canClose = () => !archived && !!current && data.projects.get(current)?.coordinator === self;
     const contextActions = (item?: Item) => {
       const project = projectFor(item);
-      const row = rowFor(item);
       const actions: { key: KeyId; label: string; action: ProjectScreenAction }[] = [];
       const add = (key: KeyId, label: string, action: ProjectScreenAction) => actions.push({ key, label, action });
       if (!archived && project) add("g", `Coordinator: ${project.name}`, { kind: "home", project: project.name });
       if (!archived && current && current !== project?.name) add("c", `My Coordinator: ${current}`, { kind: "home", project: current });
-      if (project && canNew(item)) add("n", workerTask(item) ? "New task worker" : "New worker", { kind: "new", project: project.name, task: workerTask(item)?.id });
-      if (row && parkable(row)) add("p", "Park worker tab", { kind: "park", id: row.id });
-      if (row && canContinue(row)) add("shift+c", "Prepare continuation", { kind: "continue", id: row.id });
-      if (!archived && row?.parent === self && row.durable && row.reportState === "needs-you" && row.reportId &&
-          row.note?.startsWith("Approval required: ")) add("a", "Review exact tool request", { kind: "decide", id: row.id, question: row.reportId });
-      if (!readOnly) add("shift+n", "New project", { kind: "new-project" });
+      if (!archived) add("shift+n", "New project", { kind: "new-project" });
       add("w", "Web Library", { kind: "library", project: scope });
       if (canClose()) add("x", `Archive project: ${current}`, { kind: "close-project" });
       return actions;
@@ -407,9 +393,8 @@ export async function browseProjects(ctx: ExtensionCommandContext, {
       hints(nav.move && `${nav.move} Move`, nav.hint("pageUp") && nav.hint("pageDown") && `${nav.hint("pageUp")}/${nav.hint("pageDown")} Page`, "Home/End First/last"),
       hints(nav.label("confirm", "Open selected"), shortcut("space", "Details"), actionsKey && shortcut(actionsKey, "Actions")),
       hints(shortcut("l", "Related work in detail"), shortcut("o", "Open related chat directly")),
-      hints(shortcut("g", "Selected project's Coordinator"), shortcut("c", "My Coordinator"), shortcut("shift+c", "Prepare continuation")),
+      hints(shortcut("g", "Selected project's Coordinator"), shortcut("c", "My Coordinator")),
       hints(shortcut("a", "Mark visible result seen"), shortcut("h", "Handoffs for this chat")),
-      hints(shortcut("p", "Park my worker"), shortcut("n", "New worker (Rex Coordinator)")),
       hints(shortcut("shift+n", "New project"), shortcut("w", "Web library"), shortcut("x", "Archive my project (Coordinator)")),
       hints(nav.label("cancel", "Back"), shortcut("q", "Close board")),
     ].filter(Boolean);
@@ -448,11 +433,9 @@ export async function browseProjects(ctx: ExtensionCommandContext, {
         if (worker.state === "ready") result = field("Ready report", worker.note ?? "Turn finished. Open the chat for the conversation.");
         else field(worker.state === "needs-you" ? "Decision needed" : worker.state === "done" ? "Handback" : "Note", worker.note);
         if (worker.reportNote !== worker.note) field("Last report", worker.reportNote);
-        if (worker.decision) field("Last coordinator review", `${worker.decision.state} · ${worker.decision.reason}`);
         if (worker.unreadHandoffs) field("Handoffs", `${worker.unreadHandoffs} unread for this chat`);
         field("Chat", worker.id === self ? "This terminal" : worker.attached
           ? worker.block ? "Live in Rex (may be hidden)" : "Open in another terminal; return there to interact."
-          : worker.durable ? "Saved Durable conversation · opening does not start work"
           : worker.path ? "Saved, not running" : "No saved transcript yet");
         field("Task", worker.task ? data.tasks.get(worker.task)?.title : undefined);
         if (!passive) field("Checkout", worker.cwd);
@@ -514,7 +497,7 @@ export async function browseProjects(ctx: ExtensionCommandContext, {
         const actions = actionsKey && shortcut(actionsKey, "Actions");
         const helpKey = shortcut("?", "Keys");
         const scopeKey = nav.label("tab", "Scope");
-        const create = !archived && !readOnly && shortcut("shift+n", "New project");
+        const create = !archived && shortcut("shift+n", "New project");
         const open = openLabel(worker);
         const verb = item?.kind === "project" ? "Drill in" : open || (worker ? "Read chat" : item?.kind === "task" ? "Read task" : "Read note");
         const primary = item ? (findOrigin ? `Enter ${verb}` : nav.label("confirm", verb))

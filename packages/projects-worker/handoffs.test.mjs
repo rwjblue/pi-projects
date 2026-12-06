@@ -83,14 +83,13 @@ test("turn context is bounded oldest first; inbox pages newest first", (t) => {
   assert.equal(older.older, null);
 });
 
-test("sender privileges and confirmed recipient are checked again at send time", (t) => {
-  const { store, session } = fixture(t);
-  const worker = store.reserve({ parent: "build", key: "research", title: "Research", mode: "read-only" });
-  session(worker.id);
-  assert.throws(() => store.handoffs.send({ sender: worker.id, owner: worker.id, project: "release", note: "Research" }), /Read-only/);
+test("sender attachment and confirmed recipient are checked again at send time", (t) => {
+  const { store } = fixture(t);
   const spec = { sender: "build", owner: "build", project: "release", note: "Verified." };
   assert.equal(store.handoffs.preview(spec).recipient, "release");
   assert.throws(() => store.handoffs.send(spec, "wrong-recipient"), /destination changed/);
+  store.release("build", "build");
+  assert.throws(() => store.handoffs.send(spec, "release"), /attachment/);
   assert.equal(store.get("release").unreadHandoffs, 0);
 });
 

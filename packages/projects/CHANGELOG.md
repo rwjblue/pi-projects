@@ -7,9 +7,9 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
-- Get a response from your coordinator when a worker finishes or needs a
-  decision, without asking it to check the board. A closed coordinator
-  catches up when you resume it. ([#8](https://github.com/rwjblue/pi-projects/pull/8))
+- Run workers with `pi-projects launch`. Choose Local tools or Inspect once;
+  workers execute and verify without routine approvals. Ordinary project
+  chats no longer launch workers. ([#9](https://github.com/rwjblue/pi-projects/pull/9))
 
 ## [0.2.0] - 2026-12-06
 
