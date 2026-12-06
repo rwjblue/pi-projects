@@ -7,8 +7,8 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { openRegistry } from "./registry.mjs";
-import { expect, workerRequest, workspace } from "./durable-protocol.mjs";
+import { openRegistry } from "./registry.ts";
+import { expect, workerRequest, workspace } from "./durable-protocol.ts";
 
 const script = fileURLToPath(new URL("./host-fixture.mjs", import.meta.url));
 async function until(check) {

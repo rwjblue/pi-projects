@@ -1,38 +1,54 @@
-import { boardSelection, groupBoard, stateLabels } from "/board-view.mjs";
+import { boardSelection, groupBoard, stateLabels, type BoardChat, type BoardEntry, type BoardProject, type BoardTask, type DashboardSnapshot } from "../board-view.ts";
 
-const byId = (id) => document.getElementById(id);
-const ui = Object.fromEntries(["tabs", "view", "overview", "list-title", "summary", "scope", "search", "search-label",
-  "matches", "inbox", "detail", "connection", "warning", "reset"].map((id) => [id, byId(id)]));
+function byId(id: string): HTMLElement;
+function byId<T extends HTMLElement>(id: string, kind: { new(): T }): T;
+function byId(id: string, kind: { new(): HTMLElement } = HTMLElement): HTMLElement {
+  const node = document.getElementById(id);
+  if (!(node instanceof kind)) throw new Error(`Missing dashboard element: ${id}`);
+  return node;
+}
+const ui = {
+  tabs: byId("tabs"), view: byId("view"), overview: byId("overview"), "list-title": byId("list-title"),
+  summary: byId("summary"), scope: byId("scope", HTMLSelectElement), search: byId("search", HTMLInputElement),
+  "search-label": byId("search-label"), matches: byId("matches"), inbox: byId("inbox"),
+  detail: byId("detail"), connection: byId("connection"), warning: byId("warning"), reset: byId("reset"),
+};
 const key = location.hash.slice(1);
 const params = new URLSearchParams(location.search);
 const views = {
   overview: { item: "chat", plural: "chats", title: "Chat inbox", placeholder: "Search chats, notes, or checkouts" },
   tasks: { item: "task", plural: "tasks", title: "Tasks", placeholder: "Search tasks, owners, or outcomes" },
   library: { item: "entry", plural: "entries", title: "Library entries", placeholder: "Search entries, kinds, or text" },
-};
+} as const;
+type View = keyof typeof views;
+type TaskCard = BoardTask & { needsYou: BoardChat[]; effective: BoardTask["status"] };
+type BoardRecord = BoardChat | BoardEntry | TaskCard;
+type Filter = { query: string; section: string; selected: string | undefined };
 const taskLabels = { blocked: "Blocked", "in-flight": "In flight", planned: "Planned", done: "Done" };
 const kindLabels = { summary: "Summary", position: "Position", design: "Design" };
 const entryLabels = { draft: "Draft", accepted: "Accepted", superseded: "Superseded" };
 const statusColors = { blocked: "interrupted", "in-flight": "active", planned: "quiet", done: "done",
   draft: "attention", accepted: "done", superseded: "quiet" };
-const filters = Object.fromEntries(Object.keys(views).map((name) => [name, { query: "", section: "", selected: undefined }]));
+const makeFilter = (): Filter => ({ query: "", section: "", selected: undefined });
+const filters: Record<View, Filter> = { overview: makeFilter(), tasks: makeFilter(), library: makeFilter() };
 const collapsed = new Set(["done", "quiet"]);
 const date = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
-let view = "overview";
-let rows = [], tasks = [], library = [], projects = [];
-let workers = new Map(), entries = new Map(), tasksById = new Map(), rowsById = new Map();
-let visible = [];
-let lastPayload, lastProjects;
+let view: View = "overview";
+let rows: BoardChat[] = [], tasks: TaskCard[] = [], library: BoardEntry[] = [], projects: BoardProject[] = [];
+let workers = new Map<string, BoardChat[]>(), entries = new Map<string, BoardEntry[]>();
+let tasksById = new Map<string, TaskCard>(), rowsById = new Map<string, BoardChat>();
+let visible: BoardRecord[] = [];
+let lastPayload: string | undefined, lastProjects: string | undefined;
 let revision = 0;
 let pending = false;
 
-function el(tag, className, text) {
+function el<K extends keyof HTMLElementTagNameMap>(tag: K, className?: string, text?: string | number) {
   const node = document.createElement(tag);
   if (className) node.className = className;
-  if (text !== undefined) node.textContent = text;
+  if (text !== undefined) node.textContent = String(text);
   return node;
 }
-function button(className, text, activate, focusKey) {
+function button(className: string, text: string | undefined, activate: () => void, focusKey: string) {
   const node = el("button", className, text);
   node.type = "button";
   node.dataset.focusKey = focusKey;
@@ -40,32 +56,32 @@ function button(className, text, activate, focusKey) {
   return node;
 }
 // Keep unchanged controls and readable content in place across polls.
-function replace(container, nodes) {
+function replace(container: HTMLElement, nodes: HTMLElement[]) {
   const before = container.childNodes;
-  if (before.length === nodes.length && nodes.every((node, index) => node.isEqualNode(before[index]))) return;
+  if (before.length === nodes.length && nodes.every((node, index) => node.isEqualNode(before[index]!))) return;
   container.replaceChildren(...nodes);
 }
-function setText(node, text) {
-  if (node.textContent !== text) node.textContent = text;
+function setText(node: HTMLElement, text: string) {
+  if (node.textContent !== text) node.textContent = String(text);
 }
 function warning(text = "") {
   setText(ui.warning, text);
   ui.warning.hidden = !text;
 }
-function setConnection(text) {
+function setConnection(text: string) {
   setText(ui.connection, text);
   ui.connection.classList.toggle("live", text === "Live · local");
 }
-function indexByTask(items) {
-  const index = new Map();
+function indexByTask<T extends { task: string | null }>(items: readonly T[]) {
+  const index = new Map<string, T[]>();
   for (const item of items) {
     if (!item.task) continue;
     if (!index.has(item.task)) index.set(item.task, []);
-    index.get(item.task).push(item);
+    index.get(item.task)!.push(item);
   }
   return index;
 }
-function loadBoard(board) {
+function loadBoard(board: DashboardSnapshot) {
   rows = board.rows;
   library = [...(board.library ?? [])].sort((a, b) => b.updated - a.updated || a.id.localeCompare(b.id));
   projects = [...(board.projects ?? [])].sort((a, b) => a.name.localeCompare(b.name));
@@ -81,7 +97,7 @@ function loadBoard(board) {
   rowsById = new Map(rows.map((row) => [row.id, row]));
   setProjects(params.get("project") ?? board.project);
 }
-function setProjects(initialProject) {
+function setProjects(initialProject?: string) {
   const next = JSON.stringify(projects.map(({ name, archivedAt }) => [name, archivedAt]));
   if (next === lastProjects) return;
   const value = lastProjects === undefined ? initialProject : ui.scope.value;
@@ -96,16 +112,16 @@ function setProjects(initialProject) {
     else archived.append(option);
   }
   ui.scope.replaceChildren(active, ...options, ...(archived.children.length ? [archived] : []));
-  ui.scope.value = projects.some(({ name }) => name === value) ? value : "";
+  ui.scope.value = projects.some(({ name }) => name === value) ? value! : "";
 }
-function projectInScope(project) {
+function projectInScope(project: string | null) {
   const scope = ui.scope.value;
   return scope ? project === scope : projects.some(({ name, archivedAt }) => name === project && archivedAt == null);
 }
 function groups() {
   return groupBoard(rows.filter((row) => projectInScope(row.project)), { query: filters.overview.query });
 }
-function setView(next) {
+function setView(next: View) {
   if (next === view) return;
   byId(`panel-${view}`).hidden = true;
   view = next;
@@ -114,12 +130,12 @@ function setView(next) {
   panel.hidden = false;
   for (const tab of ui.tabs.children) {
     const active = tab.id === `tab-${view}`;
-    tab.tabIndex = active ? 0 : -1;
+    if (tab instanceof HTMLElement) tab.tabIndex = active ? 0 : -1;
     tab.setAttribute("aria-selected", String(active));
   }
   visible = [];
 }
-function openRecord(next, record) {
+function openRecord(next: View, record: BoardRecord) {
   if (!projectInScope(record.project)) {
     ui.scope.value = record.project ?? "";
     clearSections();
@@ -132,16 +148,16 @@ function openRecord(next, record) {
 function focusDetail() {
   (ui.detail.querySelector("h2") ?? ui["list-title"]).focus();
 }
-function choose(id, fromCard = false) {
+function choose(id: string, fromCard = false) {
   filters[view].selected = id;
   render();
   if (fromCard && matchMedia("(max-width: 800px)").matches) focusDetail();
 }
-function short(id) { return id.slice(0, 8); }
-function quantity(count, noun, plural = `${noun}s`) { return `${count} ${count === 1 ? noun : plural}`; }
+function short(id: string) { return id.slice(0, 8); }
+function quantity(count: number, noun: string, plural = `${noun}s`) { return `${count} ${count === 1 ? noun : plural}`; }
 function render() {
   const active = document.activeElement;
-  const focusKey = active?.dataset.focusKey;
+  const focusKey = active instanceof HTMLElement ? active.dataset.focusKey : undefined;
   const wasDetail = ui.detail.contains(active);
   const wasInList = ui.inbox.contains(active);
   const { item, plural, title, placeholder } = views[view];
@@ -180,40 +196,40 @@ function render() {
   renderDetail(visible.find(({ id }) => id === state.selected));
 
   if (!active || active === document.body || (active.isConnected && !(active === ui.reset && ui.reset.hidden))) return;
-  const current = focusKey && [...ui.view.querySelectorAll("[data-focus-key]")]
-    .find((node) => node.dataset.focusKey === focusKey);
+  const current = focusKey ? [...ui.view.querySelectorAll<HTMLElement>("[data-focus-key]")]
+    .find((node) => node.dataset.focusKey === focusKey) : undefined;
   const fallback = wasDetail ? ui.detail.querySelector("h2") ?? ui["list-title"]
-    : wasInList ? ui.inbox.querySelector('.chat[aria-pressed="true"]') ?? ui.inbox : ui.scope;
+    : wasInList ? ui.inbox.querySelector<HTMLElement>('.chat[aria-pressed="true"]') ?? ui.inbox : ui.scope;
   (active === ui.reset ? ui.search : current ?? fallback).focus({ preventScroll: true });
 }
-function stat(label, total, color, selected, onClick, id) {
+function stat(label: string, total: number, color: string, selected: boolean | undefined, onClick: () => void, id: string) {
   const chip = button(`stat ${color}`, undefined, onClick, id);
   if (selected !== undefined) chip.setAttribute("aria-pressed", String(selected));
   chip.append(el("span", "stat-label", label), el("strong", "", total));
   return chip;
 }
-function filter(section) {
+function filter(section: string) {
   const state = filters[view];
   state.section = state.section === section ? "" : section;
   render();
 }
-function showTasks(status) {
+function showTasks(status: BoardTask["status"]) {
   setView("tasks");
   Object.assign(filters.tasks, { query: "", section: status });
   render();
   ui["list-title"].focus();
 }
-function taskStats(scopedTasks, overview = false) {
-  const totals = Object.fromEntries(Object.keys(taskLabels).map((status) => [status, 0]));
+function taskStats(scopedTasks: TaskCard[], overview = false) {
+  const totals: Record<BoardTask["status"], number> = { blocked: 0, "in-flight": 0, planned: 0, done: 0 };
   for (const task of scopedTasks) totals[task.effective]++;
-  return Object.entries(taskLabels).map(([status, label]) => stat(label, totals[status], statusColors[status],
+  return (Object.keys(taskLabels) as BoardTask["status"][]).map(status => stat(taskLabels[status], totals[status], statusColors[status],
     overview ? undefined : filters.tasks.section === status, () => overview ? showTasks(status) : filter(status),
     `${overview ? "overview" : "tasks"}:stat:${status}`));
 }
 function clearSections() {
   for (const state of Object.values(filters)) state.section = "";
 }
-function projectDrill(name) {
+function projectDrill(name: string) {
   ui.scope.value = name;
   clearSections();
   filters.overview.query = "";
@@ -255,7 +271,7 @@ function renderOverview() {
   title.dataset.focusKey = "projects-title";
   directory.append(title);
   if (scope) {
-    const coordinator = rowsById.get(current?.coordinator);
+    const coordinator = current && rowsById.get(current.coordinator);
     if (coordinator) directory.append(recordLink("overview", coordinator, "project-coordinator", "Coordinator"));
     directory.append(button("text-link", "Browse active projects", () => projectDrill(""), "projects:all"));
   } else if (projects.some(({ archivedAt }) => archivedAt == null)) {
@@ -329,30 +345,31 @@ function catalogModel() {
   const scoped = (isTasks ? tasks : library).filter((item) => projectInScope(item.project));
   const terms = state.query.toLowerCase().trim().split(/\s+/).filter(Boolean);
   const matches = scoped.filter((item) => {
-    if (isTasks && state.section && item.effective !== state.section) return false;
+    if ("effective" in item && state.section && item.effective !== state.section) return false;
     if (!terms.length) return true;
-    const metadata = isTasks
+    const metadata = "effective" in item
       ? [item.outcome, item.owner, item.status, taskLabels[item.effective], item.nextAction, item.verification]
       : [item.kind, item.status, item.body, item.source];
     const haystack = [item.title, item.project, item.id, ...metadata].join(" ").toLowerCase();
     return terms.every((term) => haystack.includes(term));
   });
-  replace(ui.summary, isTasks ? taskStats(scoped) : []);
+  replace(ui.summary, isTasks ? taskStats(scoped.filter(item => "effective" in item)) : []);
   return { visible: matches, matches: matches.length, total: scoped.length, panels: () => {
     if (!matches.length) return [];
     const { panel, list } = bucket(view, isTasks ? "Task queue" : "Recent entries", matches.length);
     for (const item of matches) {
-      const status = isTasks ? item.effective : item.status;
+      const task = "effective" in item;
+      const status = task ? item.effective : item.status;
       const badges = [el("span", "tag", item.project), el("span", "tag record-id", short(item.id))];
-      if (!isTasks) badges.push(el("span", "role", kindLabels[item.kind]));
-      badges.push(el("span", `role status-text ${statusColors[status]}`, (isTasks ? taskLabels : entryLabels)[status]));
-      if (isTasks && item.owner) badges.push(el("span", "role", item.owner));
-      list.append(card(item, badges, isTasks ? item.nextAction || item.outcome : item.body));
+      if (!task) badges.push(el("span", "role", kindLabels[item.kind]));
+      badges.push(el("span", `role status-text ${statusColors[status]}`, task ? taskLabels[item.effective] : entryLabels[item.status]));
+      if (task && item.owner) badges.push(el("span", "role", item.owner));
+      list.append(card(item, badges, task ? item.nextAction || item.outcome : item.body));
     }
     return [panel];
   } };
 }
-function bucket(id, title, count) {
+function bucket(id: string, title: string, count: number) {
   const panel = el("section", `bucket ${id}`);
   const heading = el("h3", "bucket-heading", title);
   heading.id = `section-${id}`;
@@ -363,7 +380,7 @@ function bucket(id, title, count) {
   panel.append(heading, list);
   return { panel, heading, list };
 }
-function card(record, badges, preview) {
+function card(record: BoardRecord, badges: HTMLElement[], preview: string | null) {
   const item = el("li");
   const control = button("chat", undefined, () => choose(record.id, true), `${view}:card:${record.id}`);
   control.setAttribute("aria-pressed", String(record.id === filters[view].selected));
@@ -375,7 +392,7 @@ function card(record, badges, preview) {
   item.append(control);
   return item;
 }
-function properties(fields) {
+function properties(fields: [label: string, value: string | HTMLElement | null][]) {
   const list = el("dl", "properties");
   for (const [label, value] of fields) {
     const detail = el("dd");
@@ -384,7 +401,7 @@ function properties(fields) {
   }
   return list;
 }
-function recordLink(next, record, origin, prefix) {
+function recordLink(next: View, record: BoardRecord, origin: string, prefix?: string) {
   const label = `${prefix ? `${prefix}: ` : ""}${record.title} · ${short(record.id)}`;
   return button("text-link", label, () => {
     const current = next === "overview" ? rowsById.get(record.id)
@@ -392,7 +409,7 @@ function recordLink(next, record, origin, prefix) {
     if (current) openRecord(next, current);
   }, `${origin}:${next}:${record.id}`);
 }
-function related(title, next, records, prefix = () => undefined) {
+function related<T extends BoardRecord>(title: string, next: View, records: readonly T[], prefix: (record: T) => string | undefined = () => undefined) {
   if (!records.length) return [];
   const list = el("ul", "related");
   for (const record of records) {
@@ -402,16 +419,16 @@ function related(title, next, records, prefix = () => undefined) {
   }
   return [el("h3", "detail-label", title), list];
 }
-function workerLinks(taskId, exclude) {
-  return related("Linked workers", "overview", (workers.get(taskId) ?? []).filter(({ id }) => id !== exclude),
+function workerLinks(taskId: string | null, exclude?: string) {
+  return related("Linked workers", "overview", (taskId ? workers.get(taskId) ?? [] : []).filter(({ id }) => id !== exclude),
     (row) => row.reportState === "needs-you" ? "Needs you" : undefined);
 }
-function detailField(label, text) {
+function detailField(label: string, text: string | null) {
   return [el("h3", "detail-label", label), el("p", "long-text", text || "Not recorded")];
 }
-function renderDetail(record) {
+function renderDetail(record?: BoardRecord) {
   const { item } = views[view];
-  const content = [el("p", "eyebrow", `${item.toUpperCase()} DETAIL`)];
+  const content: HTMLElement[] = [el("p", "eyebrow", `${item.toUpperCase()} DETAIL`)];
   if (!record) {
     replace(ui.detail, [...content, el("p", "empty", `Select ${item === "entry" ? "an" : "a"} ${item} to see details.`)]);
     return;
@@ -420,14 +437,14 @@ function renderDetail(record) {
   heading.tabIndex = -1;
   heading.dataset.focusKey = "detail-title";
   content.push(heading);
-  if (view === "overview") content.push(...chatDetail(record));
-  else if (view === "tasks") content.push(...taskDetail(record));
+  if ("state" in record) content.push(...chatDetail(record));
+  else if ("effective" in record) content.push(...taskDetail(record));
   else content.push(...entryDetail(record));
   replace(ui.detail, content);
 }
-function chatDetail(row) {
+function chatDetail(row: BoardChat) {
   const group = groupBoard([row]).find(({ total }) => total);
-  const content = [el("p", `status ${group?.key ?? ""}`, stateLabels[row.state])];
+  const content: HTMLElement[] = [el("p", `status ${group?.key ?? ""}`, stateLabels[row.state])];
   if (row.note) content.push(el("p", "note", row.note));
   if (row.reportNote && row.reportNote !== row.note) content.push(...detailField("Last worker report", row.reportNote));
   content.push(properties([
@@ -445,13 +462,13 @@ function chatDetail(row) {
   content.push(el("p", "hint", row.unreadHandoffs
     ? "Open this chat in Pi and use /project inbox to read its handoffs."
     : "Use /projects in Pi to open this chat."));
-  const task = tasksById.get(row.task);
+  const task = row.task && tasksById.get(row.task);
   if (task) content.push(...related("Linked task", "tasks", [task]));
   if (row.task) content.push(...related("Library entries", "library", entries.get(row.task) ?? []));
   return content;
 }
-function taskDetail(task) {
-  const content = [el("p", `status ${statusColors[task.effective]}`, taskLabels[task.effective])];
+function taskDetail(task: TaskCard) {
+  const content: HTMLElement[] = [el("p", `status ${statusColors[task.effective]}`, taskLabels[task.effective])];
   if (task.needsYou.length) {
     const count = task.needsYou.length;
     content.push(el("p", "blocker-note", `${quantity(count, "linked worker")} ${count === 1 ? "needs" : "need"} you.${task.status !== "blocked"
@@ -463,7 +480,7 @@ function taskDetail(task) {
     ...related("Library entries", "library", entries.get(task.id) ?? []));
   return content;
 }
-function sourceLabel(source) {
+function sourceLabel(source: string | null) {
   if (!source) return null;
   try {
     const url = new URL(source);
@@ -479,8 +496,8 @@ function sourceLabel(source) {
   } catch { /* Repository paths are plain text. */ }
   return source;
 }
-function entryDetail(entry) {
-  const task = tasksById.get(entry.task);
+function entryDetail(entry: BoardEntry) {
+  const task = entry.task && tasksById.get(entry.task);
   return [el("p", `status ${statusColors[entry.status]}`, `${kindLabels[entry.kind]} · ${entryLabels[entry.status]}`),
     properties([["Project", entry.project], ["ID", short(entry.id)], ["Updated", date.format(entry.updated)],
       ["Source", sourceLabel(entry.source)]]),
@@ -502,7 +519,7 @@ async function fetchBoard() {
     const payload = await response.text();
     if (request !== revision) return;
     if (payload !== lastPayload) {
-      loadBoard(JSON.parse(payload));
+      loadBoard(JSON.parse(payload) as DashboardSnapshot);
       lastPayload = payload;
       render();
     }
@@ -511,7 +528,7 @@ async function fetchBoard() {
     if (request === revision) setConnection("Offline · retrying");
   }
 }
-async function markSeen(row) {
+async function markSeen(row: BoardChat) {
   if (pending || !key || row?.state !== "ready") return;
   pending = true;
   revision++; // A pre-ack poll must not replace the newer board.
@@ -532,19 +549,21 @@ async function markSeen(row) {
 }
 
 for (const tab of ui.tabs.children) tab.addEventListener("click", () => {
-  setView(tab.id.slice(4));
+  const next = tab.id.slice(4);
+  if (next === "overview" || next === "tasks" || next === "library") setView(next);
   render();
 });
 ui.tabs.addEventListener("keydown", (event) => {
-  const tabs = [...ui.tabs.children];
-  const index = tabs.indexOf(event.target);
+  const tabs = [...ui.tabs.children].filter(tab => tab instanceof HTMLElement);
+  const index = event.target instanceof HTMLElement ? tabs.indexOf(event.target) : -1;
   if (index < 0 || event.altKey || event.ctrlKey || event.metaKey) return;
   const next = { ArrowLeft: (index + tabs.length - 1) % tabs.length, ArrowRight: (index + 1) % tabs.length,
-    Home: 0, End: tabs.length - 1 }[event.key];
-  if (next === undefined) return;
+    Home: 0, End: tabs.length - 1 } as Record<string, number>;
+  const tab = tabs[next[event.key] ?? -1];
+  if (!tab) return;
   event.preventDefault();
-  tabs[next].click();
-  tabs[next].focus();
+  tab.click();
+  tab.focus();
 });
 ui.reset.addEventListener("click", () => {
   Object.assign(filters[view], { section: "", query: "" });
@@ -559,7 +578,7 @@ document.addEventListener("keydown", (event) => {
   if (event.key === "Escape" && event.target === ui.search && ui.search.value) {
     event.preventDefault(); filters[view].query = ""; render(); return;
   }
-  if (event.target.matches("input, select, textarea, [contenteditable]")) return;
+  if (!(event.target instanceof Element) || event.target.matches("input, select, textarea, [contenteditable]")) return;
   if (event.key === "/") {
     event.preventDefault(); ui.search.focus(); return;
   }
@@ -569,10 +588,10 @@ document.addEventListener("keydown", (event) => {
     if (!next) return;
     event.preventDefault();
     choose(next.id);
-    ui.inbox.querySelector('.chat[aria-pressed="true"]')?.focus();
+    ui.inbox.querySelector<HTMLElement>('.chat[aria-pressed="true"]')?.focus();
   }
 });
-let poll;
+let poll: ReturnType<typeof setTimeout> | undefined;
 let polling = false;
 async function tick() {
   clearTimeout(poll);

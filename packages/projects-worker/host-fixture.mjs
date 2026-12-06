@@ -2,7 +2,7 @@
 import { appendFileSync } from "node:fs";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxProvider, fauxAssistantMessage as say, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
-import { startHost } from "./host.mjs";
+import { startHost } from "./host.ts";
 
 const [file, phase, audit] = process.argv.slice(2);
 const faux = fauxProvider();

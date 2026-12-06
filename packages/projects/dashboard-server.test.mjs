@@ -5,8 +5,9 @@ import { join } from "node:path";
 import { createConnection, createServer } from "node:net";
 import { test } from "node:test";
 import { openRegistry } from "@rwjblue/pi-projects-worker/registry";
-import { libraryUrl, serveDashboard } from "./dashboard-server.mjs";
-import { pendingReports } from "./inbox.mjs";
+import { libraryUrl, serveDashboard } from "./dashboard-server.ts";
+import { pendingReports } from "./inbox.ts";
+import { checkDashboardAssets } from "./test/dashboard-fixture.mjs";
 
 test("local dashboard follows registry changes and acknowledges only the displayed revision", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "pi-projects-web-"));
@@ -39,7 +40,7 @@ test("local dashboard follows registry changes and acknowledges only the display
     assert.match(response.headers.get("content-security-policy"), /frame-ancestors 'none'/);
     assert.equal((await http("/api/board")).status, 401);
     assert.equal((await request("/api/board", { headers: { Origin: "https://example.org" } })).status, 403);
-    for (const path of ["/app.mjs", "/board.css", "/board-view.mjs"]) assert.equal((await http(path)).status, 200);
+    await checkDashboardAssets(url, "ts");
     assert.equal(boardReads, 0, "assets and rejected requests are not a readiness signal");
     const first = await (await request("/api/board")).json();
     assert.equal(boardReads, 1);

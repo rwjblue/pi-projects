@@ -28,6 +28,7 @@ jobs:
           mkdir -p dist
           bash scripts/check-release.sh > dist/release-notes.md
       - run: npm ci --ignore-scripts
+      - run: npm run typecheck
       - run: npm test
       - run: npm run test:release
       - run: npm install --prefix .pi-cli --ignore-scripts --no-package-lock @earendil-works/pi-coding-agent@1.8.0

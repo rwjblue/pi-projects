@@ -1,19 +1,30 @@
 #!/usr/bin/env node
-import { createServer } from "node:net";
+import { createServer, type Server, type Socket } from "node:net";
+import type { Models } from "@earendil-works/pi-ai";
 import { chmodSync, lstatSync, mkdirSync, realpathSync, unlinkSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
-import { openRegistry } from "./registry.mjs";
-import { RESEARCH_VERSION, REVIEW_VERSION, socketPath, uuid, VERSION } from "./durable-protocol.mjs";
-import { openWorker } from "./worker.mjs";
-import { workerVersion } from "./installation.mjs";
-import { reviewPermission } from "./review.mjs";
+import { openRegistry, type Registry } from "./registry.ts";
+import { RESEARCH_VERSION, REVIEW_VERSION, socketPath, uuid, VERSION } from "./durable-protocol.ts";
+import { openWorker } from "./worker.ts";
+import { workerVersion } from "./installation.ts";
+import { reviewPermission } from "./review.ts";
+import type { CommandReceipt, WorkerCommand, WorkerRequest, WorkerResponses, WorkerView } from "./protocol-types.ts";
+
+type Worker = Awaited<ReturnType<typeof openWorker>>;
+type HostOptions = {
+  models: Models;
+  admissionBoundary?: (command: WorkerCommand, receipt: CommandReceipt) => void | Promise<void>;
+  effectBoundary?: (tool: string) => void | Promise<void>;
+  researchFixture?: boolean; now?: () => number; onError?: (message: string) => void;
+};
 
 // Research stays fixture-only until the effective provider destination and
 // run authority are both enforced at send time. The CLI never sets this flag.
-export async function startHost(file, { models, admissionBoundary, effectBoundary, researchFixture = false, now = Date.now, onError = console.error }) {
+export async function startHost(file: string,
+  { models, admissionBoundary, effectBoundary, researchFixture = false, now = Date.now, onError = console.error }: HostOptions) {
   if (!isAbsolute(file) || !process.getuid) throw new Error("Worker host requires a local Unix account and absolute registry path.");
   const dir = dirname(file);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -23,10 +34,11 @@ export async function startHost(file, { models, admissionBoundary, effectBoundar
   if (Buffer.byteLength(socket) >= 100) throw new Error("Worker socket path is too long; choose a shorter private registry directory.");
   const lockPath = join(dir, "worker-host.lock.sqlite");
   const lock = new DatabaseSync(lockPath);
-  let store, server, timer, pumping, listening = false, stopping = false;
-  const sessions = new Map();
-  const peers = new Set();
-  const inFlight = new Set();
+  let store: Registry, server: Server, timer: NodeJS.Timeout | undefined, pumping: Promise<void> | undefined;
+  let listening = false, stopping = false;
+  const sessions = new Map<string, Promise<Worker>>();
+  const peers = new Set<Socket>();
+  const inFlight = new Set<Promise<unknown>>();
   const reviewAbort = new AbortController();
   let reviewing = false;
   async function close() {
@@ -34,14 +46,14 @@ export async function startHost(file, { models, admissionBoundary, effectBoundar
     reviewAbort.abort();
     clearInterval(timer);
     for (const sock of peers) sock.destroy();
-    if (listening) await new Promise(resolve => server.close(resolve));
+    if (listening) await new Promise<void>(resolve => server.close(() => resolve()));
     await pumping?.catch(() => {});
     await Promise.allSettled([...inFlight]);
     await Promise.allSettled([...sessions.values()].map(async p => (await p).close()));
     store?.close();
     lock.close();
   }
-  async function get(worker, create = false) {
+  async function get(worker: string, create = false) {
     if (!uuid(worker)) throw new Error("Invalid worker ID.");
     const binding = store.durable.binding(worker);
     if (!binding) throw new Error("Unknown Durable worker.");
@@ -51,7 +63,7 @@ export async function startHost(file, { models, admissionBoundary, effectBoundar
       const db = join(dir, `${worker}.sqlite`);
       if (!create) {
         try { if (!lstatSync(db).isFile()) throw new Error("Invalid worker database."); }
-        catch (err) { if (err.code === "ENOENT") return null; throw err; }
+        catch (err) { if ((err as NodeJS.ErrnoException).code === "ENOENT") return null; throw err; }
       }
       handle = openWorker(db, binding.scope, { models, effectBoundary, now,
         checkApproved: id => store.durable.admit(id, { accepted: true }),
@@ -61,7 +73,7 @@ export async function startHost(file, { models, admissionBoundary, effectBoundar
     }
     return handle;
   }
-  async function apply(id) {
+  async function apply(id: string) {
     if (!uuid(id)) throw new Error("Invalid command ID.");
     const saved = store.durable.intent(id);
     if (!saved) throw new Error("No approved intent for that ID.");
@@ -75,7 +87,7 @@ export async function startHost(file, { models, admissionBoundary, effectBoundar
     const { command, scope } = store.durable.admit(id);
     w ??= await get(worker, kind === "dispatch");
     if (!w) throw new Error("Dispatch must be admitted before interacting with a worker.");
-    const record = async receipt => {
+    const record = async (receipt: CommandReceipt) => {
       await admissionBoundary?.(command, receipt);
       store.durable.record(id, receipt);
     };
@@ -85,7 +97,7 @@ export async function startHost(file, { models, admissionBoundary, effectBoundar
     store.durable.project(worker, await w.inspect(), process.pid);
     return receipt;
   }
-  function startReview(worker, view, w) {
+  function startReview(worker: string, view: WorkerView, w: Worker) {
     if (reviewing || stopping) return;
     const review = store.durable.beginReview(worker, view);
     if (!review) return;
@@ -93,9 +105,9 @@ export async function startHost(file, { models, admissionBoundary, effectBoundar
     reviewing = true;
     const signal = AbortSignal.any([reviewAbort.signal, AbortSignal.timeout(30_000)]);
     const work = (async () => {
-      let command;
+      let command: WorkerCommand<"decide"> | undefined;
       try {
-        const verdict = await Promise.race([reviewPermission(models, review, signal), new Promise((_, reject) =>
+        const verdict = await Promise.race([reviewPermission(models, review, signal), new Promise<never>((_, reject) =>
           signal.addEventListener("abort", () => reject(signal.reason), { once: true }))]);
         const current = await w.inspect();
         signal.throwIfAborted();
@@ -117,7 +129,7 @@ export async function startHost(file, { models, admissionBoundary, effectBoundar
       reviewing = false;
     });
   }
-  async function request(data) {
+  async function request(data: WorkerRequest & { v: number }): Promise<WorkerResponses[keyof WorkerResponses]> {
     if (stopping || data?.v !== VERSION) throw new Error("Unsupported worker protocol or host closing.");
     if (data.op === "ping") return { ready: true, permissionReview: REVIEW_VERSION, packageVersion: workerVersion, pid: process.pid,
       ...(researchFixture === true ? { research: RESEARCH_VERSION } : {}) };
@@ -143,21 +155,21 @@ export async function startHost(file, { models, admissionBoundary, effectBoundar
     try {
       if (!lstatSync(socket).isSocket()) throw new Error("Refusing to replace a non-socket at the worker endpoint.");
       unlinkSync(socket);
-    } catch (err) { if (err.code !== "ENOENT") throw err; }
+    } catch (err) { if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err; }
     server = createServer(sock => {
       peers.add(sock);
       sock.on("error", () => {});
       sock.on("close", () => peers.delete(sock));
       sock.setTimeout(15_000, () => sock.destroy());
-      const parts = [];
+      const parts: Buffer[] = [];
       let length = 0;
-      function read(chunk) {
+      function read(chunk: Buffer) {
         length += chunk.length;
         if (length > 8192) { sock.destroy(); return; }
         parts.push(chunk);
         if (!chunk.includes(10)) return;
         sock.off("data", read);
-        const work = Promise.resolve().then(() => request(JSON.parse(Buffer.concat(parts))));
+        const work = Promise.resolve().then(() => request(JSON.parse(Buffer.concat(parts).toString()) as WorkerRequest & { v: number }));
         inFlight.add(work);
         void work.then(value => sock.end(JSON.stringify({ ok: true, value }) + "\n"),
           err => sock.end(JSON.stringify({ ok: false, error: err.message }) + "\n"))
@@ -165,7 +177,7 @@ export async function startHost(file, { models, admissionBoundary, effectBoundar
       }
       sock.on("data", read);
     });
-    await new Promise((resolve, reject) => {
+    await new Promise<void>((resolve, reject) => {
       server.once("error", reject);
       server.listen(socket, () => { listening = true; resolve(); });
     });
@@ -184,11 +196,11 @@ export async function startHost(file, { models, admissionBoundary, effectBoundar
             startReview(scope.id, view, w);
             store.durable.project(scope.id, view, process.pid);
           }
-        } catch (err) { onError(`Could not project worker ${scope.id}: ${err.message}`); }
+        } catch (err) { onError(`Could not project worker ${scope.id}: ${(err as Error).message}`); }
       }
     };
     timer = setInterval(() => {
-      if (!pumping && !stopping) pumping = pump().catch(err => onError(err.message)).finally(() => { pumping = undefined; });
+      if (!pumping && !stopping) pumping = pump().catch((err: Error) => onError(err.message)).finally(() => { pumping = undefined; });
     }, 150);
     return { close };
   } catch (err) {
@@ -197,10 +209,11 @@ export async function startHost(file, { models, admissionBoundary, effectBoundar
   }
 }
 
-if (process.argv[1] && process.argv[1] !== "-" && realpathSync(process.argv[1], { throwIfNoEntry: false }) === fileURLToPath(import.meta.url)) {
+const realpathOptions = { encoding: "utf8" as const, throwIfNoEntry: false };
+if (process.argv[1] && process.argv[1] !== "-" && realpathSync(process.argv[1], realpathOptions) === fileURLToPath(import.meta.url)) {
   process.umask(0o077);
   const [file] = process.argv.slice(2);
-  if (!file || process.argv.length !== 3) throw new Error("Usage: node host.mjs /absolute/private/durable-board.sqlite");
+  if (!file || process.argv.length !== 3) throw new Error(`Usage: node ${fileURLToPath(import.meta.url)} /absolute/private/durable-board.sqlite`);
   const models = await ModelRuntime.create({ allowModelNetwork: false });
   const host = await startHost(file, { models });
   console.log(`Projects Durable host ready (PID ${process.pid}; no work resumed).`);

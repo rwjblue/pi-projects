@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { line, openRegistry } from "@rwjblue/pi-projects-worker/registry";
-import { groupBoard, sidebarLines } from "./board-view.mjs";
+import { groupBoard, sidebarLines } from "./board-view.ts";
 import { projectSnapshot } from "@rwjblue/pi-projects-worker/work";
 
 const args = process.argv.slice(2);
@@ -18,7 +18,7 @@ if (args.includes("--help") || (web && (watch || json)) || projectArgs.length > 
 const store = openRegistry();
 if (web) {
   try {
-    const { serveDashboard } = await import("./dashboard-server.mjs");
+    const { serveDashboard } = await import("./dashboard-server.ts");
     const server = await serveDashboard(store, { project });
     console.log(`Pi Projects · open this private link in a browser on this machine:\n${server.url}\nCtrl+C stops the dashboard.`);
     const close = async () => { await server.close(); store.close(); };
@@ -30,7 +30,7 @@ if (web) {
   }
 } else {
   const tty = watch && !json && process.stdout.isTTY;
-  let previous;
+  let previous: string | undefined;
   function paint() {
     const snapshot = watch ? projectSnapshot(store, project, project ? "all" : "active") : undefined;
     const rows = snapshot?.rows ?? store.list(project);

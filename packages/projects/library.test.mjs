@@ -3,8 +3,8 @@ import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, w
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { findLeaf, openLibrarySplit, showProjectLibrary } from "./library.mjs";
-import { libraryApp, libraryId } from "./library-pane.mjs";
+import { findLeaf, openLibrarySplit, showProjectLibrary } from "./library.ts";
+import { libraryApp, libraryId } from "./library-pane.ts";
 
 const rexId = (kind, n) => `${kind}:00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const session = rexId("session", 1), window = rexId("window", 1), otherWindow = rexId("window", 2);
@@ -80,7 +80,7 @@ test("opens and reuses a right split in this tab, independently for project and 
   assert.equal(label, "Pi Library · release");
   assert.equal(flavor, shell);
   assert.equal(options.shell, "none");
-  assert.match(options.command[1], /[/\\]library-pane\.mjs$/);
+  assert.match(options.command[1], /[/\\]library-pane\.ts$/);
   assert.deepEqual(options.command.slice(2), ["/path/to/leaf", file, "release"]);
   assert.equal(options.env, undefined);
   assert.doesNotMatch(JSON.stringify(creates), /https?:\/\/|Bearer/);

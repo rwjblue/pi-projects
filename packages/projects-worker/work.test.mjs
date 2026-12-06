@@ -3,8 +3,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { openRegistry } from "./registry.mjs";
-import { projectSnapshot } from "./work.mjs";
+import { openRegistry } from "./registry.ts";
+import { projectSnapshot } from "./work.ts";
 
 function fixture(t, now = Date.now) {
   const dir = mkdtempSync(join(tmpdir(), "pi-project-work-"));

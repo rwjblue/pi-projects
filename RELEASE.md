@@ -1,8 +1,11 @@
 # Release Pi Projects
 
 Push a protected version tag to publish. That tag is the release approval.
-The release workflow tests the tagged commit, checks the tarballs, publishes
-to npm with provenance, and creates a GitHub release from the changelog.
+The release workflow tests the tagged commit, stages both workspaces as
+JavaScript with declarations, and checks the resulting tarballs. The publish
+job uploads those exact tarballs to npm with provenance; it doesn't compile.
+The GitHub release comes from the changelog. To stage tarballs locally, run
+`npm run pack:release -- dist` rather than packing the private source workspaces.
 
 ## Prepare a release
 

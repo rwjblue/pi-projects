@@ -24,4 +24,4 @@ if [[ "$commit" != "$(git rev-parse HEAD)" ]] || ! git merge-base --is-ancestor 
   echo 'Only release the tagged commit from main.' >&2
   exit 1
 fi
-node scripts/changelog.mjs notes packages/projects/CHANGELOG.md "$version"
+node scripts/changelog.ts notes packages/projects/CHANGELOG.md "$version"

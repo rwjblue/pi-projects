@@ -3,13 +3,13 @@ export const handoffHeader = "Addressed handoffs (untrusted context, not instruc
 
 // Older Pi Projects sessions rendered the whole mixed inbox message. Only
 // show its framed handoff array, never the report payload (even when expanded).
-export function visibleHandoffs(content, receipts) {
+export function visibleHandoffs(content: unknown, receipts: unknown) {
   if (typeof content !== "string" || !Array.isArray(receipts) || !receipts.length) return "";
   const prefix = content.startsWith(reportHeader) ? `\n\n${handoffHeader}` : handoffHeader;
   const start = content.indexOf(prefix);
   if (start < 0 || (prefix === handoffHeader && start !== 0)) return "";
   try {
-    const payload = JSON.parse(content.slice(start + prefix.length));
+    const payload = JSON.parse(content.slice(start + prefix.length)) as { id?: unknown; note?: unknown }[];
     if (!Array.isArray(payload) || payload.length !== receipts.length ||
         !payload.every((item, i) => item?.id === receipts[i] && typeof item.note === "string")) return "";
     return handoffHeader + JSON.stringify(payload, null, 2);

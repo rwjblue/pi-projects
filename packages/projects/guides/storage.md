@@ -35,11 +35,9 @@ before recovering them; restoring a backup does not undo external effects.
 
 ## Read the board from a terminal
 
-From the package directory:
-
 ```sh
-node board.mjs --watch --project=release
-node board.mjs --json
+npm exec --package @rwjblue/pi-projects -- pi-projects --watch --project=release
+npm exec --package @rwjblue/pi-projects -- pi-projects --json
 ```
 
 For a live browser view, see [the dashboard guide](dashboard.md).

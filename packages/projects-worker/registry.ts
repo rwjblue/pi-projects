@@ -3,27 +3,54 @@ import { chmodSync, mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, posix, resolve, win32 } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { createHandoffs, handoffSchema } from "./handoffs.mjs";
-import { createWork, workSchema } from "./work.mjs";
-import { durableRegistry, durableSchema } from "./durable-registry.mjs";
-import { createCompletions, completionSchema } from "./completions.mjs";
-import { canonical, validateAuthorization, validateResearch, researchGrant, researchTarget } from "./durable-protocol.mjs";
+import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
+import type { ModelRef } from "@earendil-works/pi-durable";
+import type { Project, Statement, Transaction } from "./storage.ts";
+import type { Authorization, ResearchGrant, ResearchTarget, WorkerMode, Workspace } from "./protocol-types.ts";
+import { createHandoffs, handoffSchema } from "./handoffs.ts";
+import { createWork, workSchema } from "./work.ts";
+import { durableRegistry, durableSchema } from "./durable-registry.ts";
+import { createCompletions, completionSchema, type CompletionCandidate } from "./completions.ts";
+import { canonical, validateAuthorization, validateResearch, researchTarget } from "./durable-protocol.ts";
 
 const LEASE_MS = 30_000;
 const LAUNCH_MS = 60_000;
 const workerLimit = 4;
 const APPLICATION_ID = 0x50524431; // PRD1, not the legacy registry.
-/** @typedef {{title: string, brief?: string | null}} WorkerBrief */
-/** @typedef {{parent: string, key: string, mode: "read-only" | "normal", task?: string | null, cwd?: string, model?: {provider:string, modelId:string}, thinkingLevel?: string, workspace?: {dev:string, ino:string}, authorization?: {mode:"reviewed"|"full", tools:readonly string[], instructions?:string}, research?: ReturnType<typeof researchGrant>, target?: ReturnType<typeof researchTarget>, taskRevision?: number}} Reservation */
-/** @typedef {"needs-you" | "interrupted" | "ready" | "working" | "queued" | "idle" | "done"} State */
-/** @typedef {{ id: string, title: string, cwd: string, path: string | null, project: string | null,
- * parent: string | null, task: string | null, mode: string | null, state: State, live: boolean, attached: boolean,
- * block: string | null, note: string | null, updated: number, reportId: string | null,
- * reportState: State | null, reportNote: string | null, unreadHandoffs: number,
- * durable?: boolean, decision?: { state: string, reason: string, id: string } }} Chat */
-const states = ["needs-you", "interrupted", "ready", "working", "queued", "idle", "done"];
+export type WorkerBrief = { title: string; brief?: string | null | undefined };
+export type Reservation = {
+  parent: string; key: string; mode: WorkerMode; task?: string | null | undefined; cwd?: string;
+  model?: ModelRef; thinkingLevel?: ModelThinkingLevel | undefined; workspace?: Workspace;
+  authorization?: Authorization | undefined; research?: ResearchGrant | undefined; target?: ResearchTarget | undefined;
+  taskRevision?: number;
+};
+export type State = "needs-you" | "interrupted" | "ready" | "working" | "queued" | "idle" | "done";
+export type ReportState = "needs-you" | "ready" | "done";
+export type DecisionSummary = { state: string; reason: string; id: string };
+export type Chat = {
+  id: string; title: string; cwd: string; path: string | null; project: string | null;
+  parent: string | null; task: string | null; mode: WorkerMode | null; state: State; live: boolean; attached: boolean;
+  block: string | null; note: string | null; updated: number; reportId: string | null;
+  reportState: ReportState | null; reportNote: string | null; unreadHandoffs: number;
+  durable?: boolean; decision?: DecisionSummary;
+};
+export type ChatRow = Pick<Chat, "id" | "title" | "cwd" | "path" | "project" | "parent" | "task" | "mode" | "block" | "note" | "updated"> & {
+  activity: State; report: ReportState | null; report_id: string | null; prompt: string | null;
+  request: string | null; digest: string | null; owner: string | null; pid: number | null; heartbeat: number | null;
+  launch: string | null; launch_at: number | null; unread_handoffs: number;
+  durable_status: State | null; durable_pid: number | null; durable_question: string | null;
+  durable_detail: string | null; durable_review: string | null; durable_reviewing: number;
+};
 
-export function projectSlug(name) {
+export type Registry = ReturnType<typeof openRegistry>;
+export type RegistryServices = {
+  statement: Statement; tx: Transaction; row: (id: string) => ChatRow | undefined;
+  project: (name: string) => Project | undefined; now: () => number; alive: (pid: number) => boolean;
+  isLive: (row: ChatRow) => boolean;
+};
+const states: State[] = ["needs-you", "interrupted", "ready", "working", "queued", "idle", "done"];
+
+export function projectSlug(name: unknown) {
   if (typeof name !== "string" || !/^[a-z0-9][a-z0-9-]{0,63}$/.test(name)) throw new Error("Use a project slug like my-project.");
   return name;
 }
@@ -41,12 +68,12 @@ export function defaultFile(env = process.env, platform = process.platform, home
   return path.join(base && path.isAbsolute(base) ? base : fallback, "pi-projects-durable", "durable-board.sqlite");
 }
 
-export function livePid(pid) {
+export function livePid(pid: number) {
   try { process.kill(pid, 0); return true; }
-  catch (err) { return err.code !== "ESRCH"; }
+  catch (err) { return (err as NodeJS.ErrnoException).code !== "ESRCH"; }
 }
 
-export function line(text, max = 180) {
+export function line(text: string | null | undefined, max = 180) {
   return [...(text ?? "").replace(/[\p{Cc}\p{Cf}\s]+/gu, " ").trim()].slice(0, max).join("");
 }
 
@@ -56,7 +83,7 @@ export function openRegistry({ file = defaultFile(), now = Date.now, alive = liv
   const db = new DatabaseSync(file);
   try {
     db.exec("PRAGMA busy_timeout=1500; PRAGMA foreign_keys=ON; BEGIN IMMEDIATE;");
-    const format = db.prepare("PRAGMA application_id").get().application_id;
+    const format = db.prepare("PRAGMA application_id").get()!.application_id;
     if (format !== APPLICATION_ID) {
       if (format || db.prepare("SELECT 1 FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' LIMIT 1").get()) {
         throw new Error("Use a fresh Pi Projects Durable registry; leave the old database intact.");
@@ -72,7 +99,7 @@ export function openRegistry({ file = defaultFile(), now = Date.now, alive = liv
     for (;;) {
       try { db.exec("PRAGMA journal_mode=WAL;"); break; }
       catch (err) {
-        if ((err.errcode & 255) !== 5 || Date.now() >= deadline) throw err;
+        if (((err as { errcode: number }).errcode & 255) !== 5 || Date.now() >= deadline) throw err;
         Atomics.wait(pause, 0, 0, 25);
       }
     }
@@ -94,7 +121,7 @@ export function openRegistry({ file = defaultFile(), now = Date.now, alive = liv
     ${durableSchema}
     `);
   } catch (err) { db.close(); throw err; }
-  const statement = (sql) => db.prepare(sql);
+  const statement = ((sql: string) => db.prepare(sql)) as Statement;
   const selectChats = `SELECT chats.*, (SELECT count(*) FROM handoffs
     WHERE recipient=chats.id AND read_at IS NULL) AS unread_handoffs,
     (SELECT tc.task FROM task_chats tc JOIN project_tasks t ON tc.task=t.id
@@ -104,20 +131,19 @@ export function openRegistry({ file = defaultFile(), now = Date.now, alive = liv
       WHERE a.worker=chats.id ORDER BY a.rowid DESC LIMIT 1) AS durable_review,
     EXISTS(SELECT 1 FROM durable_reviews a WHERE a.question=d.question AND a.state IN ('reviewing', 'delivering')) AS durable_reviewing
     FROM chats LEFT JOIN durable_workers d ON d.worker=chats.id`;
-  const row = (id) => statement(`${selectChats} WHERE chats.id = ?`).get(id);
-  const project = (name) => statement(`SELECT p.name, p.coordinator, a.archived_at AS archivedAt
+  const row = (id: string) => statement<ChatRow>(`${selectChats} WHERE chats.id = ?`).get(id);
+  const project = (name: string) => statement<Project>(`SELECT p.name, p.coordinator, a.archived_at AS archivedAt
     FROM projects p LEFT JOIN archived_projects a ON a.project=p.name WHERE p.name=?`).get(name);
-  function tx(fn) {
+  function tx<T>(fn: () => T): T {
     db.exec("BEGIN IMMEDIATE");
     try { const value = fn(); db.exec("COMMIT"); return value; }
     catch (err) { db.exec("ROLLBACK"); throw err; }
   }
 
-  const isLive = (r) => Boolean(r.owner && now() - r.heartbeat < LEASE_MS && alive(r.pid));
-  /** @param {Record<string, any>} r @returns {Chat} */
-  function view(r) {
-    const attached = Boolean(r.owner && alive(r.pid));
-    const live = attached && now() - r.heartbeat < LEASE_MS;
+  const isLive = (r: ChatRow) => Boolean(r.owner && now() - r.heartbeat! < LEASE_MS && alive(r.pid!));
+  function view(r: ChatRow): Chat {
+    const attached = Boolean(r.owner && alive(r.pid!));
+    const live = attached && now() - r.heartbeat! < LEASE_MS;
     const unconfirmed = r.activity === "queued" && r.launch_at !== null && now() - r.launch_at >= LAUNCH_MS;
     const offline = r.durable_status === "working" && (!r.durable_pid || !alive(r.durable_pid));
     const state = r.durable_status ? offline ? "interrupted" : r.durable_status === "idle" ? r.report ?? "idle" : r.durable_status
@@ -133,7 +159,7 @@ export function openRegistry({ file = defaultFile(), now = Date.now, alive = liv
       mode: r.mode, state, live, attached, block: attached ? r.block : null,
       note, unreadHandoffs: r.unread_handoffs,
       ...(r.durable_status ? { durable: true } : {}),
-      ...(r.durable_review ? { decision: JSON.parse(r.durable_review) } : {}),
+      ...(r.durable_review ? { decision: JSON.parse(r.durable_review) as DecisionSummary } : {}),
       reportId: (r.durable_reviewing ? null : r.durable_question) ?? r.report_id,
       reportState: r.durable_question && !r.durable_reviewing ? "needs-you" : r.report ?? (r.report_id ? "ready" : null),
       reportNote: r.durable_question && !r.durable_reviewing ? note : r.note, updated: r.updated,
@@ -142,12 +168,12 @@ export function openRegistry({ file = defaultFile(), now = Date.now, alive = liv
 
   const work = createWork({ statement, tx, row, project, now, alive, chatState: (r) => view(r).state });
   const completions = createCompletions({ statement, tx, row, project, now, isLive });
-  const intentStillOpen = (r) => project(r?.project ?? "")?.archivedAt == null;
-  const fresh = (r) => r?.parent && r.request && !r.path && !r.owner && !r.report_id && r.activity === "queued";
-  const launchPending = (r) => r?.launch_at != null && now() - r.launch_at < LAUNCH_MS;
-  const reserveLaunch = (id, ticket) => statement("UPDATE chats SET launch=?, launch_at=?, updated=MAX(updated+1, ?) WHERE id=?")
+  const intentStillOpen = (r: ChatRow | undefined) => project(r?.project ?? "")?.archivedAt == null;
+  const fresh = (r: ChatRow | undefined) => r?.parent && r.request && !r.path && !r.owner && !r.report_id && r.activity === "queued";
+  const launchPending = (r: ChatRow | undefined) => r?.launch_at != null && now() - r.launch_at < LAUNCH_MS;
+  const reserveLaunch = (id: string, ticket: string) => statement("UPDATE chats SET launch=?, launch_at=?, updated=MAX(updated+1, ?) WHERE id=?")
     .run(ticket, now(), now(), id);
-  function activeCoordinator(id, owner) {
+  function activeCoordinator(id: string, owner: string | undefined) {
     const r = row(id);
     if (!owner || r?.owner !== owner || !isLive(r) || project(r.project ?? "")?.coordinator !== id) {
       throw new Error("Continue from the attached project coordinator.");
@@ -155,8 +181,10 @@ export function openRegistry({ file = defaultFile(), now = Date.now, alive = liv
     return r;
   }
   const durable = durableRegistry({ statement, tx, row, project, work, activeCoordinator, now, line });
-  /** @param {Reservation} spec @param {readonly WorkerBrief[]} workers @param {string | undefined} owner */
-  function reserveWorkers({ parent, key, mode, task = null, cwd, model, thinkingLevel, workspace, authorization, research, target, taskRevision }, workers, owner, preview = false) {
+  function reserveWorkers(
+    { parent, key, mode, task = null, cwd, model, thinkingLevel, workspace, authorization, research, target, taskRevision }: Reservation,
+    workers: readonly WorkerBrief[], owner?: string, preview = false,
+  ): Array<Chat & { created: boolean }> {
     if (research !== undefined) {
       research = validateResearch(research);
       if (authorization || mode !== "read-only" || workers.length !== 1 || !workers[0]?.brief || !owner || !task ||
@@ -172,7 +200,7 @@ export function openRegistry({ file = defaultFile(), now = Date.now, alive = liv
     return tx(() => {
       const root = row(parent);
       const record = root?.project && project(root.project);
-      if (!record || record.coordinator !== parent || (owner && (root.owner !== owner || !isLive(root)))) {
+      if (!root || !record || record.coordinator !== parent || (owner && (root.owner !== owner || !isLive(root)))) {
         throw new Error("Only an attached project coordinator can start a linked chat.");
       }
       if (record.archivedAt !== null) throw new Error("Reopen the archived project before creating a worker.");
@@ -185,19 +213,19 @@ export function openRegistry({ file = defaultFile(), now = Date.now, alive = liv
         return { title: name, brief };
       });
       const plans = briefs.map(({ title, brief }, index) => {
-        const intent = [title, brief, mode, ...(assignment || cwd ? [assignment?.id ?? null, dir] : []), model ?? null, thinkingLevel ?? null, workspace ?? null];
+        const intent: unknown[] = [title, brief, mode, ...(assignment || cwd ? [assignment?.id ?? null, dir] : []), model ?? null, thinkingLevel ?? null, workspace ?? null];
         if (authorization) intent.push(authorization);
         if (research) intent.push(research, target);
         if (briefs.length > 1) intent.push(briefs); // Bind every slot to the exact whole batch.
         const digest = createHash("sha256").update(JSON.stringify(intent)).digest("hex");
         const request = JSON.stringify(index === 0 ? [parent, key] : [parent, key, index]);
-        const existing = statement(`${selectChats} WHERE request=?`).get(request);
+        const existing = statement<ChatRow>(`${selectChats} WHERE request=?`).get(request);
         if (existing && existing.digest !== digest) throw new Error("This worker request already has a different brief, title, or scope.");
         return { title, brief, digest, request, existing };
       });
       if (plans.some(({ existing }) => existing)) {
         if (!plans.every(({ existing }) => existing)) throw new Error("This worker batch is already reserved in part. Check /projects; no launch repeated.");
-        return plans.map(({ existing }) => ({ ...view(existing), created: false }));
+        return plans.map(({ existing }) => ({ ...view(existing!), created: false }));
       }
       if (research && (!Number.isSafeInteger(taskRevision) || assignment?.updated !== taskRevision)) {
         throw new Error("Task revision changed before research reservation. Nothing was launched.");
@@ -208,7 +236,7 @@ export function openRegistry({ file = defaultFile(), now = Date.now, alive = liv
         throw new Error("Delegation requires an attached coordinator, open task, fixed model and checkout.");
       }
       if (slots) {
-        const active = statement(`${selectChats} WHERE parent=? AND d.worker IS NOT NULL`)
+        const active = statement<ChatRow>(`${selectChats} WHERE parent=? AND d.worker IS NOT NULL`)
           .all(parent).map(view).filter(r => ["queued", "working", "needs-you"].includes(r.state)).length;
         if (active + slots > workerLimit) throw new Error(`This dispatch would exceed ${workerLimit} workers in flight. Collect their reports first.`);
       }
@@ -219,8 +247,8 @@ export function openRegistry({ file = defaultFile(), now = Date.now, alive = liv
           VALUES(?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?)`)
           .run(id, title, dir, root.project, parent, request, digest, mode, now());
         if (assignment) statement("INSERT INTO task_chats VALUES(?,?)").run(id, assignment.id);
-        if (brief !== null) durable.reserve(row(id), assignment, brief, model, thinkingLevel, workspace, owner, authorization, research, target);
-        return { ...view(row(id)), created: true };
+        if (brief !== null) durable.reserve(row(id)!, assignment!, brief, model!, thinkingLevel, workspace!, owner!, authorization, research, target);
+        return { ...view(row(id)!), created: true };
       });
     });
   }
@@ -232,14 +260,15 @@ export function openRegistry({ file = defaultFile(), now = Date.now, alive = liv
     completions,
     project,
     handoffs: createHandoffs({ statement, tx, row, project, now }),
-    get(id) { const r = row(id); return r ? view(r) : undefined; },
-    list: (name) => (name
-      ? statement(`${selectChats} WHERE project = ?`).all(name)
-      : statement(selectChats).all()
+    get(id: string) { const r = row(id); return r ? view(r) : undefined; },
+    list: (name?: string | null) => (name
+      ? statement<ChatRow>(`${selectChats} WHERE project = ?`).all(name)
+      : statement<ChatRow>(selectChats).all()
     ).map(view).sort((a, b) => states.indexOf(a.state) - states.indexOf(b.state) || b.updated - a.updated),
-    /** @param {{id: string, owner: string, pid: number, cwd: string, path: string,
-     * title: string, block?: string, launch?: string | null}} claim */
-    claim({ id, owner, pid, cwd, path, title, block, launch = null }) {
+    claim({ id, owner, pid, cwd, path, title, block, launch = null }: {
+      id: string; owner: string; pid: number; cwd: string; path: string; title: string;
+      block?: string | undefined; launch?: string | null | undefined;
+    }) {
       return tx(() => {
         const existing = row(id);
         if (existing?.durable_status) return false;
@@ -247,7 +276,7 @@ export function openRegistry({ file = defaultFile(), now = Date.now, alive = liv
             (existing.path != null && existing.path !== path))) return false;
         if (!launch && launchPending(existing)) return false;
         if (existing?.owner && existing.owner !== owner) {
-          if (alive(existing.pid)) return false;
+          if (alive(existing.pid!)) return false;
           completions.discard(id, existing.owner);
         }
         statement(`INSERT INTO chats(id, title, cwd, path, owner, pid, block, heartbeat, updated, launch)
@@ -260,31 +289,31 @@ export function openRegistry({ file = defaultFile(), now = Date.now, alive = liv
         return true;
       });
     },
-    attachWorker(id, owner, pid, block, launch) {
+    attachWorker(id: string, owner: string, pid: number, block: string | undefined, launch: string) {
       return tx(() => {
         const r = row(id);
         if (!r?.durable_status || !launch || !launchPending(r) || r.launch !== launch || !intentStillOpen(r) ||
-            (r.owner && alive(r.pid))) return false;
+            (r.owner && alive(r.pid!))) return false;
         return statement(`UPDATE chats SET owner=?,pid=?,block=?,heartbeat=?,launch=NULL,launch_at=NULL WHERE id=?`)
           .run(owner, pid, block ?? null, now(), id).changes === 1;
       });
     },
-    heartbeat(id, owner) {
+    heartbeat(id: string, owner: string) {
       statement("UPDATE chats SET heartbeat=? WHERE id=? AND owner=?").run(now(), id, owner);
     },
-    rename(id, owner, title) {
+    rename(id: string, owner: string, title: string) {
       statement("UPDATE chats SET title=?, updated=MAX(updated+1, ?) WHERE id=? AND owner=?").run(line(title), now(), id, owner);
     },
-    activity(id, owner, state) {
+    activity(id: string, owner: string, state: State) {
       statement("UPDATE chats SET activity=?, prompt=NULL, heartbeat=?, updated=MAX(updated+1, ?) WHERE id=? AND owner=?")
         .run(state, now(), now(), id, owner);
     },
-    prompt(id, owner, title) {
+    prompt(id: string, owner: string, title: string | null) {
       const prompt = title === null ? null : line(title);
       statement("UPDATE chats SET prompt=?, updated=MAX(updated+1, ?) WHERE id=? AND owner=? AND prompt IS NOT ?")
         .run(prompt, now(), id, owner, prompt);
     },
-    release(id, owner, { keepCompletions = false } = {}) {
+    release(id: string, owner: string, { keepCompletions = false } = {}) {
       tx(() => {
         const result = statement(`UPDATE chats SET owner=NULL, pid=NULL, block=NULL, prompt=NULL,
           activity=CASE activity WHEN 'working' THEN 'interrupted' ELSE activity END, launch=NULL, updated=MAX(updated+1, ?)
@@ -292,10 +321,9 @@ export function openRegistry({ file = defaultFile(), now = Date.now, alive = liv
         if (result.changes && !keepCompletions) completions.discard(id, owner);
       });
     },
-    /** @param {string} id @param {string} owner @param {State | null} state @param {string | undefined} note
-     * @param {{ handback?: boolean, priorHandback?: import("./completions.mjs").CompletionCandidate,
-     * savedReport?: (receipt: string | null) => void }} options */
-    report(id, owner, state, note, { handback = false, priorHandback, savedReport } = {}) {
+    report(id: string, owner: string, state: ReportState | null, note?: string, { handback = false, priorHandback, savedReport }: {
+      handback?: boolean; priorHandback?: CompletionCandidate | undefined; savedReport?: (receipt: string | null) => void;
+    } = {}) {
       if (![null, "needs-you", "ready", "done"].includes(state)) throw new Error("Invalid report state.");
       const text = state ? line(note, 1500) : null;
       if (state && !text) throw new Error("Give the coordinator a question or result to return to.");
@@ -310,15 +338,14 @@ export function openRegistry({ file = defaultFile(), now = Date.now, alive = liv
         if (!saved.changes || !receipt || !handback || (state !== "ready" && state !== "done")) return;
         // Keep issuing normal report receipts. An identical repeat in the
         // same run carries the pending handback forward, never a second one.
-        if (chat.note === text && (chat.report ?? "ready") === state) {
-          if (priorHandback && priorHandback.receipt === chat.report_id) return { ...priorHandback, receipt };
+        if (chat!.note === text && (chat!.report ?? "ready") === state) {
+          if (priorHandback && priorHandback.receipt === chat!.report_id) return { ...priorHandback, receipt };
           return;
         }
         return completions.candidate(chat, receipt, state);
       });
     },
-    /** @param {string} id @param {number} updated @param {string | null} reportId */
-    seen(id, updated, reportId) {
+    seen(id: string, updated: number, reportId: string | null) {
       // Check the effective state (including native prompts) under the same
       // write lock. `updated` is a logical timestamp, not just wall time:
       // distinct turns and prompts can change a chat in the same clock tick.
@@ -330,8 +357,7 @@ export function openRegistry({ file = defaultFile(), now = Date.now, alive = liv
           .run(now(), id).changes === 1;
       });
     },
-    /** @param {string} name @param {{id:string, cwd:string, path:string, title:string}} chat */
-    createProject(name, chat) {
+    createProject(name: string, chat: { id: string; cwd: string; path: string; title: string }) {
       projectSlug(name);
       return tx(() => {
         if (project(name)) throw new Error("That project already exists. Open or reopen it instead.");
@@ -340,15 +366,15 @@ export function openRegistry({ file = defaultFile(), now = Date.now, alive = liv
           .run(chat.id, line(chat.title), chat.cwd, chat.path, name, now());
       });
     },
-    closeProject(id, owner) {
+    closeProject(id: string, owner: string) {
       return tx(() => {
         const chat = row(id);
         const record = chat?.project && project(chat.project);
-        if (!record || record.coordinator !== id || chat.owner !== owner) {
+        if (!record || record.coordinator !== id || chat?.owner !== owner) {
           throw new Error("Close a project from its coordinator.");
         }
         if (record.archivedAt !== null) return record.name;
-        const others = statement(`${selectChats} WHERE project=? AND id<>?`).all(record.name, id);
+        const others = statement<ChatRow>(`${selectChats} WHERE project=? AND id<>?`).all(record.name, id);
         if (others.some((other) => view(other).attached ||
             (other.durable_status && ["working", "needs-you", "queued"].includes(view(other).state)) ||
             (other.launch_at !== null && now() - other.launch_at < LAUNCH_MS))) {
@@ -364,13 +390,13 @@ export function openRegistry({ file = defaultFile(), now = Date.now, alive = liv
         return record.name;
       });
     },
-    reopenProject(name) {
+    reopenProject(name: string) {
       return tx(() => {
         if (!project(name)) throw new Error(`No project named ${name}.`);
         return statement("DELETE FROM archived_projects WHERE project=?").run(name).changes === 1;
       });
     },
-    attach(name, id, coordinator = false) {
+    attach(name: string, id: string, coordinator = false) {
       projectSlug(name);
       return tx(() => {
         const chat = row(id);
@@ -382,10 +408,10 @@ export function openRegistry({ file = defaultFile(), now = Date.now, alive = liv
         if (coordinator && !existing) statement("INSERT INTO projects VALUES (?, ?)").run(name, id);
         if (!coordinator && !existing) throw new Error("Create the project in its coordinator chat first.");
         statement("UPDATE chats SET project=?, parent=?, updated=MAX(updated+1, ?) WHERE id=?")
-          .run(name, coordinator || existing?.coordinator === id ? null : existing.coordinator, now(), id);
+          .run(name, coordinator || existing?.coordinator === id ? null : existing!.coordinator, now(), id);
       });
     },
-    detach(id) {
+    detach(id: string) {
       return tx(() => {
         if (statement("SELECT 1 FROM projects WHERE coordinator=?").get(id)) {
           throw new Error("Cannot detach a project coordinator.");
@@ -395,23 +421,22 @@ export function openRegistry({ file = defaultFile(), now = Date.now, alive = liv
           .run(now(), id);
       });
     },
-    /** @param {Reservation & WorkerBrief} spec */
-    reserve({ title, brief, ...spec }) { return reserveWorkers(spec, [{ title, brief }], undefined)[0]; },
+    reserve({ title, brief, ...spec }: Reservation & WorkerBrief) { return reserveWorkers(spec, [{ title, brief }])[0]!; },
     reserveWorkers,
-    failReservation(id) {
+    failReservation(id: string) {
       return statement("UPDATE chats SET activity='interrupted', updated=MAX(updated+1, ?) WHERE id=? AND activity='queued' AND launch_at IS NULL AND owner IS NULL")
         .run(now(), id).changes === 1;
     },
-    beginOpen(id, launch) {
+    beginOpen(id: string, launch: string) {
       return tx(() => {
         const r = row(id);
-        if (!r || !intentStillOpen(r) || (r.owner && alive(r.pid)) || launchPending(r) ||
+        if (!r || !intentStillOpen(r) || (r.owner && alive(r.pid!)) || launchPending(r) ||
             (!r.durable_status && launch?.startsWith("manual-new.") && !fresh(r))) return false;
         reserveLaunch(id, launch);
         return true;
       });
     },
-    cancelOpen(id, launch) {
+    cancelOpen(id: string, launch: string) {
       statement("UPDATE chats SET launch=NULL, launch_at=NULL WHERE id=? AND launch=? AND launch_at IS NOT NULL").run(id, launch);
     },
   };

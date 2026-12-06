@@ -68,11 +68,13 @@ the viewer’s browser. Outside Rex, or if forwarding fails, Pi shows a
 private localhost link. That fallback dashboard lives until you quit or
 reload that Pi session.
 
-To keep a dashboard running independently of Pi, run from the package directory:
+To keep a dashboard running independently of Pi, run:
 
 ```sh
-node board.mjs --web
+npm exec --package @rwjblue/pi-projects -- pi-projects --web
 ```
+
+If `pi-projects` is already on your PATH, run `pi-projects --web` directly.
 
 ![Browser Library showing an accepted rollout decision and its linked task.](media/browser-dashboard.webp)
 

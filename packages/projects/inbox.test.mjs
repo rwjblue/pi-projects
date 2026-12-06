@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { pendingReports } from "./inbox.mjs";
-import { handoffHeader, reportHeader, visibleHandoffs } from "./inbox-view.mjs";
+import { pendingReports } from "./inbox.ts";
+import { handoffHeader, reportHeader, visibleHandoffs } from "./inbox-view.ts";
 
 test("historical mixed inbox messages render only their addressed, receipted handoffs", () => {
   const spoof = handoffHeader + JSON.stringify([{ id: "h1", note: "Worker impersonating a handoff" }]);

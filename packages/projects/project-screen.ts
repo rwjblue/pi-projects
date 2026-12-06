@@ -1,6 +1,6 @@
 import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { decodeKittyPrintable, Input, matchesKey, wrapTextWithAnsi, type KeyId } from "@earendil-works/pi-tui";
-import { blockedTaskIds, boardSelection, stateLabels } from "./board-view.mjs";
+import { blockedTaskIds, boardSelection, stateLabels } from "./board-view.ts";
 import { fit, fitHints, inboxQueues, inboxSections, itemKey, itemType, listRow, sectionWindow, type Item, type Ref } from "./project-board-view.ts";
 import type { Chat as Worker } from "@rwjblue/pi-projects-worker/registry";
 import { clamp, fillScreen, fullScreen, hints, move, screenLayout, selector, singleLine, terminalText } from "./tui-parts.ts";
@@ -8,17 +8,17 @@ import type { Entry, Snapshot, Task } from "@rwjblue/pi-projects-worker/work";
 
 export type ProjectScreenAction =
   | { kind: "home"; project: string }
-  | { kind: "new"; project: string; task?: string }
+  | { kind: "new"; project: string; task?: string | undefined }
   | { kind: "open" | "park" | "continue"; id: string }
   | { kind: "decide"; id: string; question: string }
   | { kind: "handoffs" | "new-project" | "close-project" }
-  | { kind: "library"; project?: string };
+  | { kind: "library"; project?: string | undefined };
 
 type Choice = { id: string; label: string; item?: Item };
 type Anchor = { field: string; offset: number };
-type Detail = { ref: Ref; scroll: number; anchor?: Anchor };
+type Detail = { ref: Ref; scroll: number; anchor?: Anchor | undefined };
 type Popup = "scope" | "filter" | "links" | "help" | "actions";
-type ListView = { scope?: string; tab?: number; filter?: number; cursor?: string; query?: string; windowAnchor?: string };
+type ListView = { scope?: string | undefined; tab?: number; filter?: number; cursor?: string | undefined; query?: string; windowAnchor?: string | undefined };
 export type ProjectView = ListView & { fromAll?: ListView; history?: Detail[] };
 
 const tabs = ["Overview", "Tasks", "Library"] as const;
@@ -70,7 +70,7 @@ export async function browseProjects(ctx: ExtensionCommandContext, {
   view: ProjectView;
   seen: (id: string, updated: number, reportId: string | null) => boolean;
   onClose: (close?: () => void) => void;
-  message?: string;
+  message?: string | undefined;
 }): Promise<ProjectScreenAction | undefined> {
   if (ctx.mode !== "tui") return undefined;
 
@@ -98,7 +98,7 @@ export async function browseProjects(ctx: ExtensionCommandContext, {
     let tick: ReturnType<typeof setInterval> | undefined;
     const search = new Input({ prompt: "Find: ", placeholder: "title, project, or text" });
     search.setValue(view.query ?? "");
-    let findOrigin: { query: string; cursor?: string; windowAnchor?: string } | undefined;
+    let findOrigin: Pick<ListView, "query" | "cursor" | "windowAnchor"> & { query: string } | undefined;
     let focused = false;
     const startFind = () => { findOrigin = { query: search.getValue(), cursor, windowAnchor }; search.focused = focused; };
     const stopFind = () => { findOrigin = undefined; search.focused = false; };
@@ -142,12 +142,12 @@ export async function browseProjects(ctx: ExtensionCommandContext, {
         items = (filter ? queues.slice(filter - 1, filter) : queues).flatMap(queue => queue.items);
       } else if (tab === 1) {
         items = data.snapshot.tasks.filter((task) => scopedTo(task.project)
-          && (!filter || data.taskStatus(task) === filters[tab][filter - 1])
+          && (!filter || data.taskStatus(task) === filters[tab]![filter - 1])
           && matches(task.title, task.project, task.outcome, task.owner, task.nextAction, task.verification, data.taskStatus(task), idLabel(task.id)))
           .sort((a, b) => b.updated - a.updated).map(data.taskItem);
       } else {
         items = data.snapshot.library.filter((entry) => scopedTo(entry.project)
-          && (!filter || entry.status === filters[tab][filter - 1])
+          && (!filter || entry.status === filters[tab]![filter - 1])
           && matches(entry.title, entry.project, entry.body, entry.kind, entry.status, entry.source, idLabel(entry.id)))
           .sort((a, b) => b.updated - a.updated).map(data.entryItem);
       }
@@ -229,7 +229,7 @@ export async function browseProjects(ctx: ExtensionCommandContext, {
     const choices = (kind: Popup): Choice[] => {
       if (kind === "scope") return [{ id: "", label: archived ? "Archived projects" : "All projects" }, ...[...data.projects.values()]
         .sort((a, b) => a.name.localeCompare(b.name)).map(({ name }) => ({ id: name, label: name === current ? `${name} (current)` : name }))];
-      if (kind === "filter") return [tab === 0 ? "All queues" : "All statuses", ...filters[tab]]
+      if (kind === "filter") return [tab === 0 ? "All queues" : "All statuses", ...filters[tab]!]
         .map((label, i) => ({ id: String(i), label: tab === 0 && i ? `${label} (${queueCounts[i - 1] ?? 0})` : label }));
       if (kind === "actions") return contextActions(activeItem()).map(({ key, label }) => ({
         id: key, label: nav.free(key) ? `${keyName(key).padEnd(9)} ${label}` : label,
@@ -504,7 +504,7 @@ export async function browseProjects(ctx: ExtensionCommandContext, {
         const linked = detail && !popup ? linksFor(detail.ref) : [];
         const scopeLabel = archived ? scope ? `${scope} (archived)` : "Archived projects" : scope ?? "All projects";
         const title = width < 30 ? scopeLabel : `Projects / ${scopeLabel}`;
-        const filterLabel = filters[tab][filter - 1];
+        const filterLabel = filters[tab]![filter - 1];
         const activeQuery = singleLine(search.getValue());
         const refined = Boolean(filterLabel || activeQuery);
         const status = refreshError ?? feedback;
@@ -544,7 +544,7 @@ export async function browseProjects(ctx: ExtensionCommandContext, {
           if (!short || (filterLabel && !findOrigin)) header.push(theme.fg("muted", keys(
             filterLabel ? `${filterLabel} · ${items.length} shown` : quiet ? "No work waiting" : tab === 0 ? shortcut("b", `Needs you ${queueCounts[0] ?? 0}`) : "All statuses",
             tab === 0 && !filterLabel && !quiet && shortcut("r", `To read ${queueCounts[2] ?? 0}`),
-            quiet && queueCounts[4] > 0 && `${queueCounts[4]} done`,
+            quiet && (queueCounts[4] ?? 0) > 0 && `${queueCounts[4]} done`,
             !compact && shortcut("f", "Filter"),
           )));
           footer.push(findOrigin ? keys(primary, "Esc Cancel", "Tab Keep filter") : keys(primary, details, back, !compact && actions, helpKey));
@@ -597,10 +597,10 @@ export async function browseProjects(ctx: ExtensionCommandContext, {
           windowAnchor = window.anchor;
           body = [];
           for (let i = window.start; i < window.end; i++) {
-            const record = items[i];
-            if (room > 1 && record.queue && (i === window.start || record.queue !== items[i - 1].queue)) {
+            const record = items[i]!;
+            if (room > 1 && record.queue && (i === window.start || record.queue !== items[i - 1]?.queue)) {
               const section = inboxSections.findIndex(s => s.key === record.queue);
-              body.push(theme.fg("muted", fit(`${inboxSections[section].label} (${queueCounts[section]})`, left)));
+              body.push(theme.fg("muted", fit(`${inboxSections[section]!.label} (${queueCounts[section]})`, left)));
             }
             const row = rowFor(record);
             const selected = itemKey(record) === cursor;

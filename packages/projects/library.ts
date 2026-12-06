@@ -1,28 +1,29 @@
 import { execFile } from "node:child_process";
 import { constants } from "node:fs";
 import { access, realpath, stat } from "node:fs/promises";
-import { basename, delimiter, isAbsolute, join } from "node:path";
+import { basename, delimiter, extname, isAbsolute, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { libraryUrl } from "./dashboard-server.mjs";
-import { libraryApp, libraryId } from "./library-pane.mjs";
-import { api, assertLocal, inspect, isId, localServer, located, panes, view } from "./rex-home.mjs";
+import { libraryUrl } from "./dashboard-server.ts";
+import { libraryApp, libraryId } from "./library-pane.ts";
+import { api, assertLocal, inspect, isId, localServer, located, panes, view, type RexExec, type RexPane } from "./rex-home.ts";
 
 const shell = "com.superlogical.terminal.shell";
-const helper = fileURLToPath(new URL("./library-pane.mjs", import.meta.url));
+const suffix = extname(fileURLToPath(import.meta.url));
+const helper = fileURLToPath(new URL(`./library-pane${suffix}`, import.meta.url));
 const probe = promisify(execFile);
 
-async function executable(path) {
+async function executable(path: string) {
   await access(path, constants.X_OK);
   const resolved = await realpath(path);
   return (await stat(resolved)).isFile() ? resolved : undefined;
 }
 
 export async function findLeaf(env = process.env) {
-  const run = async (bin, args) => (await probe(bin, args, { env, timeout: 2000, killSignal: "SIGKILL", maxBuffer: 4096 })).stdout.trim();
+  const run = async (bin: string, args: string[]) => (await probe(bin, args, { env, timeout: 2000, killSignal: "SIGKILL", maxBuffer: 4096 })).stdout.trim();
   const path = (env.PATH ?? "").split(delimiter).filter(isAbsolute);
-  const find = async (name) => {
+  const find = async (name: string) => {
     for (const dir of path) {
       const bin = await executable(join(dir, name)).catch(() => undefined);
       if (bin) return bin;
@@ -47,7 +48,10 @@ export async function findLeaf(env = process.env) {
 
 /** Open or locate a pane in the anchor's current tab, never by a name alone. */
 export async function openLibrarySplit({ exec, anchor, file, project, node = process.execPath,
-  platform = process.platform, leafPath = findLeaf, wait = delay }) {
+  platform = process.platform, leafPath = findLeaf, wait = delay }: {
+  exec: RexExec; anchor?: string | undefined; file: string; project?: string | undefined; node?: string;
+  platform?: NodeJS.Platform; leafPath?: typeof findLeaf; wait?: typeof delay;
+}) {
   if (!anchor || platform !== "darwin") return false;
   const server = await localServer(exec);
   const source = await inspect(exec, anchor);
@@ -56,27 +60,33 @@ export async function openLibrarySplit({ exec, anchor, file, project, node = pro
   const window = source.block.window_id;
   const id = libraryId(file, project);
   const label = `Pi Library · ${project ?? "All projects"}`;
-  const call = (method, args) => api(exec, method, args, session);
-  const blockCall = (block_id, method) => call("block.method", { block_id, method });
+  type Process = { pid: number; name: string };
+  type BlockResults = {
+    program_status: { records: { app: string; id: string; state: string; owner?: Process }[] };
+    process: { child?: Process; foreground?: Process };
+  };
+  const call = <Result = unknown>(method: string, args: object) => api<Result>(exec, method, args, session);
+  const blockCall = <Method extends keyof BlockResults>(block_id: string, method: Method) =>
+    call<BlockResults[Method]>("block.method", { block_id, method });
 
   async function snapshot() {
     const state = await view(exec, session);
     const tab = located(state, source);
-    if (!tab.layers[0].blocks.some(block => block.block_id === anchor)) {
+    if (!tab.layers[0]!.blocks!.some(block => block.block_id === anchor)) {
       throw new Error("Open the Library from a tiled Rex pane.");
     }
     const terminals = panes(tab).filter(block => block.block_id !== anchor && block.flavor === shell && block.host_id === server.host_id);
     return { state, tab, terminals };
   }
 
-  async function discover(terminals) {
+  async function discover(terminals: RexPane[]) {
     const matching = await Promise.all(terminals.map(async ({ block_id: block, label: name }) => {
       const status = await blockCall(block, "program_status");
       const record = status.records.find(record => record.app === libraryApp && record.id === id);
       if (record && ["working", "idle"].includes(record.state)) {
         const { child, foreground } = await blockCall(block, "process");
         if (child && record.owner && [child, foreground].some(proc =>
-          proc?.pid === record.owner.pid && proc.name === record.owner.name)) return { block, ready: record.state === "idle" };
+          proc?.pid === record.owner!.pid && proc.name === record.owner!.name)) return { block, ready: record.state === "idle" };
       }
       // Even a same-label block with no status may still be starting. Never
       // take it over (or open a duplicate) without knowing what it is.
@@ -102,7 +112,7 @@ export async function openLibrarySplit({ exec, anchor, file, project, node = pro
     candidate = await discover(current.terminals);
     if (!candidate) {
       try {
-        const result = await call("session.new_split", {
+        const result = await call<{ anchor_id: string; block_ids?: string[] }>("session.new_split", {
           anchor_id: anchor, direction: "horizontal", side: "after", ratio: 0.55, focus: false,
           idempotency_key: `pi-library:${window}:${id}:${current.state.revision}`,
           layout: { block: { flavor: shell, label, options: {
@@ -142,7 +152,10 @@ export async function openLibrarySplit({ exec, anchor, file, project, node = pro
   throw new Error("The Library split did not become ready. Check `leaf browser --check` and close any stopped Library pane in Rex before retrying.");
 }
 
-export async function showProjectLibrary({ openSplit, exec, anchor, project, dashboard, active, notify }) {
+export async function showProjectLibrary({ openSplit, exec, anchor, project, dashboard, active, notify }: {
+  openSplit: () => Promise<boolean>; exec: RexExec; anchor?: string | undefined; project?: string | undefined;
+  dashboard: () => Promise<{ url: string }>; active: () => boolean; notify: (message: string, kind: "info" | "warning") => void;
+}) {
   if (anchor) {
     try {
       if (await openSplit()) {

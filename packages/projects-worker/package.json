@@ -2,6 +2,7 @@
   "name": "@rwjblue/pi-projects-worker",
   "description": "Worker host and terminal client for Pi Projects",
   "version": "0.1.1",
+  "private": true,
   "type": "module",
   "license": "MIT",
   "publishConfig": {
@@ -16,29 +17,31 @@
     "directory": "packages/projects-worker"
   },
   "exports": {
-    "./registry": "./registry.mjs",
-    "./durable-protocol": "./durable-protocol.mjs",
-    "./work": "./work.mjs",
-    "./handoffs": "./handoffs.mjs",
-    "./completions": "./completions.mjs",
-    "./installation": "./installation.mjs",
-    "./host": "./host.mjs",
-    "./client": "./client.mjs"
+    "./registry": "./registry.ts",
+    "./durable-protocol": "./durable-protocol.ts",
+    "./work": "./work.ts",
+    "./handoffs": "./handoffs.ts",
+    "./completions": "./completions.ts",
+    "./installation": "./installation.ts",
+    "./host": "./host.ts",
+    "./client": "./client.ts"
   },
   "files": [
-    "registry.mjs",
-    "durable-protocol.mjs",
-    "work.mjs",
-    "handoffs.mjs",
-    "completions.mjs",
-    "installation.mjs",
-    "host.mjs",
-    "client.mjs",
-    "durable-registry.mjs",
-    "worker.mjs",
-    "review.mjs",
-    "research.mjs",
-    "research-vm.mjs"
+    "registry.ts",
+    "durable-protocol.ts",
+    "work.ts",
+    "handoffs.ts",
+    "completions.ts",
+    "installation.ts",
+    "host.ts",
+    "client.ts",
+    "durable-registry.ts",
+    "worker.ts",
+    "review.ts",
+    "research.ts",
+    "research-vm.ts",
+    "protocol-types.ts",
+    "storage.ts"
   ],
   "scripts": {
     "test": "node --test \"*.test.mjs\""

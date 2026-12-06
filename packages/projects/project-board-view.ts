@@ -71,22 +71,23 @@ export function sectionWindow(items: Item[], cursor: string | undefined, anchor:
   let start = items.findIndex(item => itemKey(item) === anchor);
   start = Math.min(index, Math.max(0, start));
   const costs = items.map((item, i) => 1 + Number(height > 1 && !!item.queue && item.queue !== items[i - 1]?.queue));
-  const cost = (i: number) => costs[i] + Number(height > 1 && !!items[i].queue && costs[i] === 1);
+  const cost = (i: number) => costs[i]! + Number(height > 1 && !!items[i]?.queue && costs[i] === 1);
   let needed = items.length ? cost(start) : 0;
-  for (let i = start + 1; i <= index; i++) needed += costs[i];
+  for (let i = start + 1; i <= index; i++) needed += costs[i]!;
   while (needed > height && start < index) {
-    needed += cost(start + 1) - costs[start + 1] - cost(start);
+    needed += cost(start + 1) - costs[start + 1]! - cost(start);
     start++;
   }
   let end = start;
   let room = height;
   while (end < items.length) {
-    const lines = end === start ? cost(end) : costs[end];
+    const lines = end === start ? cost(end) : costs[end]!;
     if (lines > room) break;
     room -= lines;
     end++;
   }
-  return { start, end, anchor: items[start] && itemKey(items[start]) };
+  const first = items[start];
+  return { start, end, anchor: first && itemKey(first) };
 }
 
 export const fit = (value: string, width: number, pad = false) => truncateToWidth(value, Math.max(0, width), "…", pad);

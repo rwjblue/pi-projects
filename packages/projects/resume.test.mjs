@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { resumePath } from "./resume.mjs";
+import { resumePath } from "./resume.ts";
 
 const saved = { path: "/work/session.jsonl", attached: false, mode: null };
 const opts = { chat: saved, idle: true, exists: () => true };

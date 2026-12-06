@@ -1,24 +1,28 @@
 #!/usr/bin/env node
 import { randomUUID } from "node:crypto";
 import { isAbsolute } from "node:path";
+import type { Message } from "@earendil-works/pi-ai";
 import { Input, matchesKey, ProcessTerminal, truncateToWidth, TuiMainScreen, wrapTextWithAnsi } from "@earendil-works/pi-tui";
-import { openRegistry } from "./registry.mjs";
-import { exactArguments, expect, text, uuid, workerRequest } from "./durable-protocol.mjs";
+import { openRegistry } from "./registry.ts";
+import { exactArguments, expect, text, uuid, workerRequest } from "./durable-protocol.ts";
+import type { CommandKind, WorkerCommand, WorkerView } from "./protocol-types.ts";
 
-const [file, worker, launch] = process.argv.slice(2);
-if (!file || !isAbsolute(file) || !uuid(worker) || !process.stdin.isTTY) {
-  throw new Error("Usage in a terminal: node client.mjs /path/to/durable-board.sqlite worker-id [Rex launch ticket]");
+const [fileArg, workerArg, launch] = process.argv.slice(2);
+if (!fileArg || !isAbsolute(fileArg) || !uuid(workerArg) || !process.stdin.isTTY) {
+  throw new Error("Usage in a terminal: node <worker client> /path/to/durable-board.sqlite worker-id [Rex launch ticket]");
 }
+const file = fileArg, worker = workerArg;
 const store = openRegistry({ file });
-const chat = store.get(worker);
-if (!chat?.durable) throw new Error("Not a Durable worker in this registry.");
+const attachedChat = store.get(worker);
+if (!attachedChat?.durable) throw new Error("Not a Durable worker in this registry.");
+const chat = attachedChat;
 const owner = randomUUID();
 if (launch && !store.attachWorker(worker, owner, process.pid, process.env.REX_BLOCK, launch)) {
   throw new Error("Rex launch did not match the reserved Durable attachment.");
 }
-const request = (op, fields = {}) => workerRequest(file, { op, worker, ...fields });
-const clean = value => String(value ?? "").replace(/[^\S\n ]|[\p{Cc}\p{Cf}]/gu, char => char === "\n" ? "\n" : char === "\t" ? "  " : "�");
-const content = parts => typeof parts === "string" ? clean(parts) : (parts ?? []).map(part => {
+const clean = (value: unknown) => String(value ?? "").replace(/[^\S\n ]|[\p{Cc}\p{Cf}]/gu, char => char === "\n" ? "\n" : char === "\t" ? "  " : "�");
+type TranscriptMessage = Message;
+const content = (parts: TranscriptMessage["content"]) => typeof parts === "string" ? clean(parts) : (parts ?? []).map(part => {
   if (part.type === "text") return clean(part.text);
   if (part.type === "toolCall") return `${clean(part.name)} ${clean(JSON.stringify(part.arguments))}`;
   return "";
@@ -26,8 +30,14 @@ const content = parts => typeof parts === "string" ? clean(parts) : (parts ?? []
 const terminal = new ProcessTerminal();
 const tui = new TuiMainScreen(terminal);
 const editor = new Input();
-const transcript = [];
-let cursor = 0, view, status = "Connecting…", scroll = 0, approval, busy = false, connected = false, closed = false;
+type Approval = {
+  command: WorkerCommand; lines: string[]; revision?: number;
+  width?: number; height?: number; scroll?: number; reviewed?: number;
+  frame?: { width: number; height: number; start: number; page: number; complete: boolean } | undefined;
+};
+const transcript: TranscriptMessage[] = [];
+let view: WorkerView | undefined, approval: Approval | undefined;
+let cursor = 0, status = "Connecting…", scroll = 0, busy = false, connected = false, closed = false;
 function repaint() { if (!closed) tui.requestRender(); }
 function quit() {
   if (closed) return;
@@ -41,7 +51,7 @@ const root = {
   get focused() { return editor.focused; },
   set focused(value) { editor.focused = value; },
   invalidate() { editor.invalidate(); },
-  handleInput(key) {
+  handleInput(key: string) {
     if (matchesKey(key, "ctrl+d") || matchesKey(key, "ctrl+c")) { quit(); return; }
     if (approval) {
       const frame = approval.frame;
@@ -68,8 +78,8 @@ const root = {
     editor.handleInput(key);
     repaint();
   },
-  render(width) {
-    const wrap = lines => lines.flatMap(line => line.split("\n").flatMap(part => wrapTextWithAnsi(part, Math.max(1, width))));
+  render(width: number) {
+    const wrap = (lines: string[]) => lines.flatMap(line => line.split("\n").flatMap(part => wrapTextWithAnsi(part, Math.max(1, width))));
     if (approval) {
       const height = terminal.rows;
       if (width !== approval.width || height !== approval.height) {
@@ -81,7 +91,7 @@ const root = {
       const page = height - 2;
       const start = Math.min(approval.scroll ?? 0, Math.max(0, rows.length - page));
       const end = Math.min(rows.length, start + page);
-      if (start <= approval.reviewed) approval.reviewed = Math.max(approval.reviewed, end);
+      if (start <= approval.reviewed!) approval.reviewed = Math.max(approval.reviewed!, end);
       const complete = end === rows.length && approval.reviewed === end;
       approval.frame = { width, height, page, start, complete };
       const hint = complete ? "y confirm · Esc cancel" : "PgDn review · Esc cancel";
@@ -118,16 +128,17 @@ const root = {
   },
 };
 
-async function send(command, revision) {
+async function send(command: WorkerCommand, revision?: number) {
   if (closed) return;
   let saved = false;
   try {
     store.durable.save(command, { revision });
     saved = true;
-    const receipt = await request("apply", { id: command.id });
+    const receipt = await workerRequest(file, { op: "apply", id: command.id });
     status = `${command.kind}: ${receipt.state}`;
   } catch (err) {
-    status = saved ? `${clean(err.message)} ID: ${command.id} (/receipt to check).` : `Not sent: ${clean(err.message)}`;
+    const message = clean((err as Error).message);
+    status = saved ? `${message} ID: ${command.id} (/receipt to check).` : `Not sent: ${message}`;
   }
   repaint();
 }
@@ -140,18 +151,19 @@ editor.onSubmit = async input => {
     if (value === "/detach") { quit(); return; }
     if (!view || !connected) throw new Error("Reconnect before issuing commands.");
     const match = /^(\/\S+)(?:\s+(.+))?$/s.exec(value);
-    const [action, body] = match ? match.slice(1) : ["send", value];
-    if (["/receipt", "/deliver"].includes(action)) {
-      if (!uuid(body) || store.durable.intent(body)?.command.worker !== worker) throw new Error("Enter a saved command ID for this worker.");
+    const action = match ? match[1]! : "send", body = match ? match[2] : value;
+    if (action === "/receipt" || action === "/deliver") {
+      const saved = uuid(body) ? store.durable.intent(body) : undefined;
+      if (!body || saved?.command.worker !== worker) throw new Error("Enter a saved command ID for this worker.");
       if (action === "/receipt") {
-        const r = await request("receipt", { id: body });
+        const r = await workerRequest(file, { op: "receipt", worker, id: body });
         status = r ? `${r.kind}: ${r.state}` : "No host receipt; nothing confirmed. /deliver ID explicitly retries this exact intent.";
       } else {
-        approval = { command: store.durable.intent(body).command, lines: ["Deliver the exact previously saved intent:", clean(JSON.stringify(store.durable.intent(body).command, null, 2))] };
+        approval = { command: saved.command, lines: ["Deliver the exact previously saved intent:", clean(JSON.stringify(saved.command, null, 2))] };
       }
       return;
     }
-    const actions = { send: "send", "/steer": "steer", "/follow-up": "follow-up", "/answer": "answer",
+    const actions: Record<string, Exclude<CommandKind, "dispatch">> = { send: "send", "/steer": "steer", "/follow-up": "follow-up", "/answer": "answer",
       "/allow": "decide", "/deny": "decide", "/stop": "stop", "/recover": "recover", "/discard": "recover" };
     const kind = Object.hasOwn(actions, action) ? actions[action] : undefined;
     if (!kind) throw new Error("Unknown action. Use /steer, /follow-up, /answer, /allow, /deny, /stop, /recover, /discard or /detach.");
@@ -159,20 +171,22 @@ editor.onSubmit = async input => {
     if (kind === "answer" && q?.kind !== "question") throw new Error("No parked question.");
     if (kind === "decide" && q?.kind !== "permission") throw new Error("No exact tool approval pending.");
     if (kind === "stop" && !view.run) throw new Error("No active run to stop.");
-    const data = kind === "answer" ? { answer: text(body, 2000) } : kind === "decide" ? { allow: action === "/allow" }
-      : kind === "recover" ? { action: action === "/discard" ? "discard" : "resume", ...(view.effect ? { effect: view.effect.question } : {}) }
-      : kind === "stop" ? {} : { text: text(body, 6000) };
+    const commandBase = { id: randomUUID(), worker, expected: expect(view) };
+    const command: WorkerCommand = kind === "answer" ? { ...commandBase, kind, data: { answer: text(body, 2000) } }
+      : kind === "decide" ? { ...commandBase, kind, data: { allow: action === "/allow" } }
+      : kind === "recover" ? { ...commandBase, kind, data: { action: action === "/discard" ? "discard" : "resume", ...(view.effect ? { effect: view.effect.question } : {}) } }
+      : kind === "stop" ? { ...commandBase, kind, data: {} } : { ...commandBase, kind, data: { text: text(body, 6000) } };
     const revision = store.work.task(chat.task, chat.project).updated;
-    const command = { id: randomUUID(), worker, kind, expected: expect(view), data };
-    if (["answer", "decide", "stop", "recover"].includes(kind)) {
-      const lines = kind === "decide" ? [ `${data.allow ? "Approve" : "Deny"} ${q.name} · exact arguments:`,
-        exactArguments(q.args), `Workspace: ${clean(chat.cwd)} · ${q.policy} · expires ${new Date(q.deadline).toISOString()}`]
-        : kind === "answer" ? [`Question: ${clean(q.args.note)}`, `Answer: ${clean(data.answer)}`]
+    if (command.kind === "answer" || command.kind === "decide" || command.kind === "stop" || command.kind === "recover") {
+      const { kind, data } = command;
+      const lines = kind === "decide" ? [ `${data.allow ? "Approve" : "Deny"} ${q!.name} · exact arguments:`,
+        exactArguments(q!.args), `Workspace: ${clean(chat.cwd)} · ${q!.policy} · expires ${new Date(q!.deadline).toISOString()}`]
+        : kind === "answer" ? [`Question: ${clean(q!.args.note)}`, `Answer: ${clean(data.answer)}`]
         : kind === "stop" ? [`Stop the current run ${view.run}? Closing the tab does not stop it.`]
         : [data.action === "discard" ? "Discard interrupted work without replay. Confirm only after checking any external effects." : "Resume the original paused run explicitly."];
       approval = { command, lines, revision };
     } else await send(command, revision);
-  } catch (err) { status = clean(err.message); }
+  } catch (err) { status = clean((err as Error).message); }
   finally { repaint(); }
 };
 
@@ -180,9 +194,9 @@ async function refresh() {
   if (busy || closed) return;
   busy = true;
   try {
-    view = await request("inspect");
+    view = await workerRequest(file, { op: "inspect", worker });
     for (;;) {
-      const batch = await request("history", { after: cursor });
+      const batch = await workerRequest(file, { op: "history", worker, after: cursor });
       if (!batch.length) break;
       for (const entry of batch) {
         if (entry.id <= cursor) continue;

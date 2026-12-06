@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, 
 import { join } from "node:path";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
-import { ensureWorkerHost, pingWorkerHost, workerHostLog } from "./installation.mjs";
+import { ensureWorkerHost, pingWorkerHost, workerHostLog } from "./installation.ts";
 
 const unixTest = (name, run) => test(name, { skip: process.platform === "win32" }, run);
 function fixture(t) {
