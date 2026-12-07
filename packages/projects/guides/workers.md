@@ -1,15 +1,27 @@
-# Run a verified worker assignment
+# Delegate work with a verified launch
 
-Choose your permissions and submit the assignment once. The coordinator
-can give each worker a narrower tool set, but can't broaden the launch's
-authority. A worker handles execution and verification without another
-dispatch or tool approval. Questions about the work still come to you.
+Use a launch when you want new work done, such as checking a preview
+configuration and reporting the evidence. If you just want to track or
+reopen an existing Pi chat, [use the ordinary board](board.md) instead.
+
+A launch fixes the objective, checkout, model destination, time limit,
+and maximum tool access before it sends anything. That's what “verified”
+refers to: it doesn't certify the result or sandbox the worker. The
+coordinator can give each worker fewer tools, but can't broaden the launch's
+permissions. Workers act within those permissions without per-tool approval;
+questions about what to do still come to you.
 
 ## Launch
 
-Run this install's `pi-projects` binary on macOS or Linux in a shell
-(including a Rex terminal pane), not inside an existing Pi chat. Run
-`pi-projects launch --help` for the options.
+Run `pi-projects launch --help` in a shell on macOS or Linux, not inside an
+ordinary Pi chat. Rex is optional. If the binary isn't on your PATH, use
+`npm exec --package @rwjblue/pi-projects -- pi-projects` in place of
+`pi-projects` in the commands below.
+
+Start with **Inspect** if you don't need checkout edits or shell commands.
+Inspect can still read text outside the checkout and send data to your
+chosen model. **Local tools** can run Bash with your account's access;
+use it only if you intend to grant that access.
 
 ```sh
 pi-projects launch \
@@ -19,8 +31,9 @@ pi-projects launch \
   --objective 'Check the preview configuration and report what still needs a decision.'
 ```
 
-The store must be a new directory path outside the checkout, with an
-existing parent and a short enough path for a Unix socket. Use a trusted,
+Replace the example URL and model with your own. The store must be a new
+directory path outside the checkout, with an existing parent and a short
+enough path for a Unix socket. Use a trusted,
 exact Chat Completions URL and model ID. Requests are text-only and
 non-streaming; HTTP is accepted only for loopback IPs. If the endpoint
 requires authentication, set `PI_PROJECTS_MANAGED_KEY` to a literal value

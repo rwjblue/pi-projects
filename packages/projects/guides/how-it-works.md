@@ -1,4 +1,10 @@
-# How Pi Projects works
+# Project chats vs. worker assignments
+
+| If you want to… | Use… | Where it lands |
+| --- | --- | --- |
+| Track tasks, read completed work, or save a decision | The ordinary [Projects board](board.md) in Pi | Tasks, Library, or Workers in your local registry |
+| Ask another project's coordinator for a decision without starting its chat | An addressed [handoff](handoffs.md) | The coordinator's inbox and next human turn |
+| Delegate new execution or verification | A separate [worker assignment](workers.md) | Its own launch board and store; not your ordinary project |
 
 ## Ordinary project chats
 
