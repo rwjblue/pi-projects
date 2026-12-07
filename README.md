@@ -22,9 +22,8 @@ mise exec -- npm run typecheck
 ```
 
 Node runs checkout TypeScript directly, for example
-`mise exec -- node packages/projects/board.ts --web`. The checkout dashboard
-strips its two browser modules in memory; Node may print an experimental
-warning. No development build is needed.
+`mise exec -- node packages/projects/board.ts --json`. No development build
+is needed.
 
 npm links the local worker workspace to Projects. After `npm ci`, link the
 board into another npm project with `npm link /path/to/pi-projects/packages/projects`.
@@ -52,7 +51,10 @@ fresh profile. To stage tarballs without installing them, use
 project creation, handoffs, coordinator resume, and refusal of retired
 worker routes. On macOS and Linux it also runs both verified presets against
 two loopback model endpoints. Pass the absolute path to Rex as a second
-argument to exercise both presets in disposable Rex panes and verify that
-reopening a used launch is refused. CI also checks Pi 1.7 on Node 22.19
-using `mise -E node22`, and ordinary Projects on Windows, where the worker
-host is unavailable.
+argument to exercise both presets in disposable Rex panes, refuse a used
+launch, and drive the ordinary Projects screen and publication against a
+loopback fixture. Pass the absolute path to Leaf as a third argument to
+check real Markdown and static HTML in the reader; without it the Rex
+fixture checks the Pi fallback. CI also checks Pi 1.7 on Node 22.19 using
+`mise -E node22`, and ordinary Projects on Windows, where the worker host
+is unavailable.

@@ -1,611 +1,611 @@
 import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
-import { decodeKittyPrintable, Input, matchesKey, wrapTextWithAnsi, type KeyId } from "@earendil-works/pi-tui";
-import { blockedTaskIds, boardSelection, stateLabels } from "./board-view.ts";
-import { fit, fitHints, inboxQueues, inboxSections, itemKey, itemType, listRow, sectionWindow, type Item, type Ref } from "./project-board-view.ts";
-import type { Chat as Worker } from "@rwjblue/pi-projects-worker/registry";
-import { clamp, fillScreen, fullScreen, hints, move, screenLayout, selector, singleLine, terminalText } from "./tui-parts.ts";
-import type { Entry, Snapshot, Task } from "@rwjblue/pi-projects-worker/work";
+import { Input, matchesKey, wrapTextWithAnsi, type KeyId } from "@earendil-works/pi-tui";
+import { documentReference, entryFilename, type Entry, type EntryInfo, type Snapshot, type Task } from "@rwjblue/pi-projects-worker/work";
+import type { Chat } from "@rwjblue/pi-projects-worker/registry";
+import type { ManagedAssignmentView } from "@rwjblue/pi-projects-worker/inspect";
+import { entryRef, fit, fitHints, folders, grouped, groupHeader, lanes, libraryItems, listWindow, managedItems,
+  matches, queues, refKey, renderRow, sameRecord, tabs, taskItems, taskRef, workerItems, workerWindow,
+  type Item, type Ref, type Tab } from "./project-board-view.ts";
+import { clamp, fillScreen, fullScreen, move, selector, singleLine, terminalText } from "./tui-parts.ts";
 
-export type ProjectScreenAction =
-  | { kind: "home"; project: string }
-  | { kind: "open"; id: string }
-  | { kind: "handoffs" | "new-project" | "close-project" }
-  | { kind: "library"; project?: string | undefined };
+type Detail = { ref: Ref; scroll: number };
+type Section = { tab: Tab; scope?: string; archived?: boolean; blockerList?: ListState; detail?: Detail };
+type ListState = { cursor?: string | undefined; index: number; anchor: string | undefined; lane: number; folds: Set<string>;
+  query: string; preview: number; reveal?: string };
+export type ProjectView = { place: Section; lists?: Map<string, ListState>; back?: Section[] };
+export type ProjectAction =
+  | { kind: "new-project" | "handoffs" | "inspect-store" | "launch-help" }
+  | { kind: "home" | "archive" | "reopen"; project: string }
+  | { kind: "new-task"; project: string }
+  | { kind: "open-chat" | "open-leaf"; ref: Ref }
+  | { kind: "read-result"; ref: Ref; updated: number; receipt: string | null; title: string; note: string | null }
+  | { kind: "edit-task" | "link-chat"; ref: Ref; expected: number }
+  | { kind: "move-task"; ref: Ref; expected: number; lane?: Task["status"] }
+  | { kind: "reorder-task"; ref: Ref; expected: number; rank: number; direction: -1 | 1 }
+  | { kind: "decision"; ref: Ref; decision: "accepted" | "superseded" };
 
-type Choice = { id: string; label: string; item?: Item };
-type Anchor = { field: string; offset: number };
-type Detail = { ref: Ref; scroll: number; anchor?: Anchor | undefined };
-type Popup = "scope" | "filter" | "links" | "help" | "actions";
-type ListView = { scope?: string | undefined; tab?: number; filter?: number; cursor?: string | undefined; query?: string; windowAnchor?: string | undefined };
-export type ProjectView = ListView & { fromAll?: ListView; history?: Detail[] };
+type History = { at: number; actor: string | null; kind: string; note: string; chat: string | null; document: string | null; revision: number | null };
+type Body = { entry?: Entry; history?: History[]; revisions?: EntryInfo[] };
+type Data = { board: Snapshot; managed?: ManagedAssignmentView };
+const emptyBoard: Snapshot = { rows: [], tasks: [], projects: [], library: [] };
 
-const tabs = ["Overview", "Tasks", "Library"] as const;
-const tabKeys = ["1", "2", "3"] as const;
-const findKeys = { escape: "cancel", enter: "confirm", up: "up", down: "down", pageUp: "pageUp", pageDown: "pageDown" } as const;
-const filters = [inboxSections.map(s => s.label), ["planned", "in-flight", "blocked", "done"], ["draft", "accepted", "superseded"]];
-const idLabel = (id: string) => id.slice(0, 8);
-
-function webLink(source: string, display: string) {
-  // Never interpret paths or arbitrary protocols as terminal hyperlinks.
-  if (!/^https?:\/\//i.test(source) || /[\s\p{Cc}\p{Cf}]/u.test(source)) return display;
-  try {
-    const url = new URL(source);
-    if (url.protocol === "http:" || url.protocol === "https:") return `\x1b]8;;${url.href}\x1b\\${display}\x1b]8;;\x1b\\`;
-  } catch { /* Keep invalid URLs as plain text. */ }
-  return display;
+function position(list: Item[], state: ListState) {
+  const at = list.findIndex(i => i.key === state.cursor);
+  if (at >= 0) return at;
+  return state.cursor ? clamp(state.index, list.length - 1) : Math.max(0, list.findIndex(i => i.ref));
 }
 
-function catalog(snapshot: Snapshot) {
-  const projects = new Map(snapshot.projects.map((project) => [project.name, project]));
-  const rows = snapshot.rows.filter((row) => row.project !== null && projects.has(row.project));
-  const workers = new Map(rows.map((row) => [row.id, row]));
-  const tasks = new Map(snapshot.tasks.map((task) => [task.id, task]));
-  const entries = new Map(snapshot.library.map((entry) => [entry.id, entry]));
-  const blocked = blockedTaskIds(rows);
-  const taskStatus = (task: Task) => task.status !== "done" && blocked.has(task.id) ? "blocked" : task.status;
-  const workerItem = (row: Worker): Item => ({
-    kind: "worker", id: row.id, title: row.title, project: row.project, status: stateLabels[row.state],
-  });
-  const taskItem = (task: Task): Item => ({
-    kind: "task", id: task.id, title: task.title, project: task.project, status: taskStatus(task),
-  });
-  const entryItem = (entry: Entry): Item => ({
-    kind: "entry", id: entry.id, title: entry.title, project: entry.project, status: `${entry.status} / ${entry.kind}`,
-  });
-
-  return { snapshot: { ...snapshot, rows }, workers, tasks, entries, projects, taskStatus, workerItem, taskItem, entryItem };
+function freshList(tab: Tab): ListState {
+  const folds = new Set(tab === "Library" ? ["superseded"] : ["done", "idle"]);
+  return { index: 0, lane: 0, anchor: undefined, folds, query: "", preview: 0 };
 }
 
-export async function browseProjects(ctx: ExtensionCommandContext, {
-  snapshot, current, self, rex, view, seen, onClose, message, archived = false,
-}: {
-  snapshot: () => Snapshot;
-  current: string | null;
-  self: string;
-  rex: boolean;
-  archived?: boolean;
-  view: ProjectView;
-  seen: (id: string, updated: number, reportId: string | null) => boolean;
-  onClose: (close?: () => void) => void;
-  message?: string | undefined;
-}): Promise<ProjectScreenAction | undefined> {
-  if (ctx.mode !== "tui") return undefined;
+function listFor(view: ProjectView) {
+  const place = view.place;
+  if (place.blockerList) return place.blockerList;
+  const lists = view.lists ??= new Map();
+  const key = JSON.stringify([place.tab, place.scope, place.archived]);
+  let list = lists.get(key);
+  if (!list) lists.set(key, list = freshList(place.tab));
+  return list;
+}
+export function pointAt(view: ProjectView, ref: Ref, lane?: Task["status"]) {
+  const list = listFor(view);
+  list.cursor = refKey(ref);
+  if (lane) {
+    list.lane = lanes.findIndex(l => l.key === lane);
+    list.reveal = list.cursor;
+  }
+}
+export function showDetail(view: ProjectView, ref: Ref) {
+  if (view.place.detail && sameRecord(view.place.detail.ref, ref)) return;
+  (view.back ??= []).push(view.place);
+  view.place = { ...view.place, detail: { ref, scroll: 0 } };
+}
 
-  return ctx.ui.custom<ProjectScreenAction | undefined>((tui, theme, keys, done) => {
+type Options = {
+  view: ProjectView; snapshot: () => Data; read: (ref: Ref) => Body;
+  canEdit: (project: string) => boolean; handoffs: boolean; rex: boolean;
+  self?: string; message?: string | undefined; onClose: (close?: () => void) => void;
+};
+type Choice = { label: string; choose: () => void };
+type Menu = { title: string; choices: Choice[]; at: number; filter?: Input };
+
+export function browseProjects(ctx: ExtensionCommandContext, options: Options) {
+  const { view, self } = options;
+  return ctx.ui.custom<ProjectAction | undefined>((tui, theme, keys, done) => {
     const nav = selector(keys);
-    const keyName = (key: KeyId) => key === "space" ? "Space" : key === "shift+tab" ? "⇧Tab"
-      : key.startsWith("shift+") ? `Shift+${key.slice(6).toUpperCase()}` : key;
-    const shortcut = (key: KeyId, verb: string) => nav.free(key) ? `${keyName(key)} ${verb}` : "";
-    let data = catalog({ rows: [], projects: [], tasks: [], library: [] });
-    let { scope, tab = 0, filter = 0, cursor, windowAnchor, fromAll } = view;
-    const actionsKey = (["m", "shift+m", "`", "shift+a"] as KeyId[]).find(nav.free);
-    let items: Item[] = [];
-    let queueCounts: number[] = [];
-    let popup: Popup | undefined;
-    let choice = 0;
-    const history: Detail[] = view.history?.map((detail) => ({ ...detail })) ?? [];
-    let helpScroll = 0;
-    let page = 1;
-    let maxScroll = 0;
-    let renderedReport: { worker: Worker; width: number; height: number } | undefined;
-    let feedback = message;
-    let refreshError: string | undefined;
-    let refreshPending = true;
-    let closed = false;
-    let tick: ReturnType<typeof setInterval> | undefined;
-    const search = new Input({ prompt: "Find: ", placeholder: "title, project, or text" });
-    search.setValue(view.query ?? "");
-    let findOrigin: Pick<ListView, "query" | "cursor" | "windowAnchor"> & { query: string } | undefined;
-    let focused = false;
-    const startFind = () => { findOrigin = { query: search.getValue(), cursor, windowAnchor }; search.focused = focused; };
-    const stopFind = () => { findOrigin = undefined; search.focused = false; };
-    const listView = (): ListView => ({ scope, tab, filter, cursor, windowAnchor, query: search.getValue() });
+    const spare = (candidates: KeyId[]) => candidates.find(nav.free);
+    const menuKey = spare(["m", ";", "f2", "ctrl+o"]);
+    const helpKey = spare(["?", "f1", "ctrl+g", "ctrl+k"]);
+    const keyLabel = (key: KeyId) => ({ "shift+left": "Shift+←", "shift+right": "Shift+→", "shift+up": "Shift+↑",
+      "shift+down": "Shift+↓", left: "←", right: "→", tab: "Tab", "shift+tab": "Shift+Tab" })[key as string] ?? key;
+    const hint = (key: KeyId | undefined, label: string) => key && nav.free(key) ? `${keyLabel(key)} ${label}` : "";
+    let data: Data = { board: emptyBoard }, dirty = true, stale: string | undefined;
+    let closed = false, mounted = false, focused = true, previewFocused = false;
+    let timer: NodeJS.Timeout | undefined, message = options.message;
+    let menu: Menu | undefined, search: Input | undefined;
+    let searchStart: Pick<ListState, "cursor" | "index" | "anchor" | "lane"> | undefined;
+    let painted: { height: number; columns: number; list: Item[]; taskLists: Item[][] | undefined; item?: Item;
+      place: Section; detail: Detail | undefined; query: string; searching: boolean;
+      lane: number; menu: Menu | undefined; choice: Choice | undefined;
+      side: boolean; scrollMax: number; page: number; actions: Choice[]; links: Choice[];
+      open?: ProjectAction; primary?: ProjectAction; managed: boolean } | undefined;
 
-    const notify = (message: string) => { if (!closed) { feedback = message; tui.requestRender(); } };
-    // Keep the picker in this component, but guard the caller's lifecycle hook even if it returns a promise.
-    const closeHook = (callback?: () => void) => {
-      const failed = (err: unknown) => {
-        const message = `Projects close hook: ${singleLine(String(err)).slice(0, 250)}`;
-        if (!closed) notify(message);
-        else {
-          try { ctx.ui.notify(message, "warning"); }
-          catch { /* Pi may already be tearing down its UI. */ }
-        }
-      };
-      try { void Promise.resolve(onClose(callback)).catch(failed); }
-      catch (err) { failed(err); }
-    };
-    const close = (action?: ProjectScreenAction) => {
+    function close(action?: ProjectAction) {
       if (closed) return;
       closed = true;
-      if (tick !== undefined) clearInterval(tick);
-      Object.assign(view, listView(), { fromAll, history });
-      try { done(action); }
-      finally { closeHook(); }
-    };
+      clearInterval(timer);
+      options.onClose();
+      if (mounted) done(action);
+    }
+    function refresh() {
+      dirty = false;
+      try { data = options.snapshot(); stale = undefined; }
+      catch (error) { stale = singleLine(String(error)); }
+    }
+    const chat = (ref?: Ref) => ref?.kind === "chat" && data.board.rows.find(r => r.id === ref.id && r.project === ref.project) || undefined;
+    const task = (ref?: Ref) => ref?.kind === "task" && data.board.tasks.find(r => r.id === ref.id && r.project === ref.project) || undefined;
+    const entry = (ref?: Ref) => ref?.kind === "entry" && data.board.library.find(e => sameRecord(entryRef(e), ref)) || undefined;
+    const managedRun = (ref?: Ref) => ref?.kind === "managed" && data.managed?.launch === ref.project
+      && data.managed.runs.find(r => r.id === ref.id) || undefined;
 
-    const scopedTo = (project: string | null) => project !== null && (scope === undefined || project === scope);
-    const rebuild = () => {
-      const index = items.findIndex((item) => itemKey(item) === cursor);
-      const query = search.getValue();
-      const terms = query.toLowerCase().trim().split(/\s+/).filter(Boolean);
-      const matches = (...fields: (string | null)[]) => {
-        const haystack = fields.join(" ").toLowerCase();
-        return terms.every((term) => haystack.includes(term));
-      };
-      if (tab === 0) {
-        const queues = inboxQueues(data.snapshot, scope, query, data.taskItem, data.workerItem);
-        queueCounts = queues.map(queue => queue.items.length);
-        items = (filter ? queues.slice(filter - 1, filter) : queues).flatMap(queue => queue.items);
-      } else if (tab === 1) {
-        items = data.snapshot.tasks.filter((task) => scopedTo(task.project)
-          && (!filter || data.taskStatus(task) === filters[tab]![filter - 1])
-          && matches(task.title, task.project, task.outcome, task.owner, task.nextAction, task.verification, data.taskStatus(task), idLabel(task.id)))
-          .sort((a, b) => b.updated - a.updated).map(data.taskItem);
-      } else {
-        items = data.snapshot.library.filter((entry) => scopedTo(entry.project)
-          && (!filter || entry.status === filters[tab]![filter - 1])
-          && matches(entry.title, entry.project, entry.body, entry.kind, entry.status, entry.source, idLabel(entry.id)))
-          .sort((a, b) => b.updated - a.updated).map(data.entryItem);
+    function back() {
+      if (menu) { menu = undefined; return; }
+      if (search) {
+        search = undefined;
+        if (searchStart) Object.assign(listFor(view), searchStart);
+        searchStart = undefined;
+        return;
       }
-      cursor = boardSelection(items.map((item) => ({ id: itemKey(item) })), cursor, index);
-    };
-    // Publish the refreshed selection with its frame. Between timer and paint,
-    // Enter must still target the row currently shown, not a fallback neighbor.
-    const requestRefresh = () => { refreshPending = true; tui.requestRender(); };
-    const refresh = () => {
-      refreshPending = false;
-      try {
-        const detail = history.at(-1);
-        const before = detail?.ref.kind === "worker" ? data.workers.get(detail.ref.id) : undefined;
-        data = catalog(snapshot());
-        const after = before ? data.workers.get(before.id) : undefined;
-        if (detail && before && after && (before.reportId !== after.reportId || before.note !== after.note ||
-          (after.state === "ready" && before.updated !== after.updated))) {
-          detail.scroll = 0;
-          detail.anchor = undefined;
-        }
-        rebuild();
-        refreshError = undefined;
-      }
-      catch (err) { refreshError = `Stale · refresh failed: ${singleLine(String(err)).slice(0, 250)}`; }
-    };
-    const selected = () => items.find((item) => itemKey(item) === cursor);
-    const resolve = (ref: Ref): Item | undefined => {
-      if (ref.kind === "worker") { const row = data.workers.get(ref.id); return row && data.workerItem(row); }
-      if (ref.kind === "task") { const task = data.tasks.get(ref.id); return task && data.taskItem(task); }
-      if (ref.kind === "entry") { const entry = data.entries.get(ref.id); return entry && data.entryItem(entry); }
-      return undefined;
-    };
-    const activeDetail = () => history.at(-1);
-    const activeItem = () => { const detail = activeDetail(); return detail ? resolve(detail.ref) : selected(); };
-    const projectFor = (item?: Item) => data.projects.get((item ? item.project : scope ?? current) ?? "");
-    const rowFor = (item?: Item) => item?.kind === "worker" ? data.workers.get(item.id) : undefined;
-    const openLabel = (row?: Worker) => {
-      if (!row || archived) return "";
-      if (row.id === self) return "Return to chat";
-      if (rex) return row.attached ? row.block ? "Show in Rex" : "" : row.path ? "Open chat" : "";
-      return !row.attached && row.path ? "Resume here" : "";
-    };
-    const openChat = (row: Worker) => close(row.id === self ? undefined : { kind: "open", id: row.id });
-    const workerTask = (item?: Item) => item?.kind === "task" ? data.tasks.get(item.id) : undefined;
-    const canClose = () => !archived && !!current && data.projects.get(current)?.coordinator === self;
-    const contextActions = (item?: Item) => {
-      const project = projectFor(item);
-      const actions: { key: KeyId; label: string; action: ProjectScreenAction }[] = [];
-      const add = (key: KeyId, label: string, action: ProjectScreenAction) => actions.push({ key, label, action });
-      if (!archived && project) add("g", `Coordinator: ${project.name}`, { kind: "home", project: project.name });
-      if (!archived && current && current !== project?.name) add("c", `My Coordinator: ${current}`, { kind: "home", project: current });
-      if (!archived) add("shift+n", "New project", { kind: "new-project" });
-      add("w", "Web Library", { kind: "library", project: scope });
-      if (canClose()) add("x", `Archive project: ${current}`, { kind: "close-project" });
-      return actions;
-    };
-    const linksFor = (ref: Ref): Item[] => {
-      const taskId = ref.kind === "task" ? ref.id : ref.kind === "worker"
-        ? data.workers.get(ref.id)?.task : data.entries.get(ref.id)?.task;
-      if (!taskId) return [];
-      const task = data.tasks.get(taskId);
-      return [
-        ...(task && ref.kind !== "task" ? [data.taskItem(task)] : []),
-        ...data.snapshot.rows.filter((row) => row.task === taskId && !(ref.kind === "worker" && row.id === ref.id)).map((row) => data.workerItem(row)),
-        ...data.snapshot.library.filter((entry) => entry.task === taskId && !(ref.kind === "entry" && entry.id === ref.id)).map(data.entryItem),
+      const previous = view.back?.pop();
+      if (previous) { view.place = previous; previewFocused = false; return; }
+      if (view.place.detail) { delete view.place.detail; return; }
+      close();
+    }
+    function pick(title: string, choices: Choice[], at = 0, filter?: Input) {
+      menu = { title, choices, at, ...(filter ? { filter } : {}) };
+      if (filter) filter.focused = focused;
+    }
+    function goTo(place: Section) {
+      (view.back ??= []).push(view.place);
+      view.place = place;
+      previewFocused = false;
+    }
+    function switchProject(tab: Tab, suggested?: string) {
+      const active = data.board.projects.filter(p => p.archivedAt == null), archived = data.board.projects.filter(p => p.archivedAt != null);
+      const choices = [
+        ...(tab === "Workers" ? [
+          { id: "", label: "All active projects", choose: () => goTo({ tab }) },
+          { id: "", label: "All archived projects", choose: () => goTo({ tab, archived: true }) },
+        ] : []),
+        ...[...active, ...archived].map(p => ({ id: p.name, label: `${p.archivedAt == null ? "Active" : "Archived"} / ${p.name}`,
+          choose: () => goTo({ tab, scope: p.name }) })),
       ];
-    };
-    const choices = (kind: Popup): Choice[] => {
-      if (kind === "scope") return [{ id: "", label: archived ? "Archived projects" : "All projects" }, ...[...data.projects.values()]
-        .sort((a, b) => a.name.localeCompare(b.name)).map(({ name }) => ({ id: name, label: name === current ? `${name} (current)` : name }))];
-      if (kind === "filter") return [tab === 0 ? "All queues" : "All statuses", ...filters[tab]!]
-        .map((label, i) => ({ id: String(i), label: tab === 0 && i ? `${label} (${queueCounts[i - 1] ?? 0})` : label }));
-      if (kind === "actions") return contextActions(activeItem()).map(({ key, label }) => ({
-        id: key, label: nav.free(key) ? `${keyName(key).padEnd(9)} ${label}` : label,
-      }));
-      if (kind === "links") {
-        const detail = activeDetail();
-        return detail ? linksFor(detail.ref).map((item) => ({ id: itemKey(item), item,
-          label: `${item.title} · ${itemType[item.kind]} · ${item.status}` })) : [];
+      pick(`Project for ${tab}`, choices, Math.max(0, choices.findIndex(c => c.id === suggested)), new Input());
+    }
+    function switchTab(tab: Tab, ref?: Ref) {
+      if (tab === view.place.tab || data.managed) return;
+      const { scope } = view.place;
+      if (!scope && tab !== "Workers") return switchProject(tab, ref?.project);
+      view.place = scope ? { scope, tab } : { ...view.place, tab };
+      previewFocused = false;
+    }
+    function jumpBlocker() {
+      const rows = data.managed ? managedItems(data.managed, "") : workerItems(data.board, undefined, "");
+      const first = rows.find(i => i.group === "blocked");
+      if (!first) { message = "No blockers to jump to."; return; }
+      const { blockerList, detail } = view.place;
+      if (blockerList && !detail && !blockerList.query) {
+        blockerList.cursor = first.key;
+        blockerList.preview = 0;
+        previewFocused = false;
+        return;
       }
-      return [];
-    };
-    // Keep the selected option stable across live refreshes, not just at its old index.
-    let choiceId: string | undefined;
-    const choiceIndex = (list: Choice[]) => {
-      const i = list.findIndex((option) => option.id === choiceId);
-      return i < 0 ? clamp(choice, list.length - 1) : i;
-    };
-    const showPopup = (next: Popup) => {
-      popup = next;
-      choice = next === "filter" ? filter : 0;
-      choiceId = next === "scope" ? scope ?? "" : choices(next)[choice]?.id;
-      helpScroll = 0;
-    };
-    const loadList = (next: ListView) => {
-      ({ scope, tab = 0, filter = 0, cursor, windowAnchor } = next);
-      history.length = 0;
-      search.setValue(next.query ?? "");
-      rebuild();
-    };
-    const setScope = (next?: string) => {
-      if (scope === next) return;
-      if (!scope) fromAll = listView();
-      loadList(next ? { scope: next, tab } : fromAll ?? { tab });
-      if (!next) fromAll = undefined;
-    };
-    const read = (ref: Ref) => {
-      const earlier = history.findIndex((detail) => itemKey(detail.ref) === itemKey(ref));
-      if (earlier >= 0) history.length = earlier + 1;
-      else history.push({ ref, scroll: 0 });
-      maxScroll = 0;
-      renderedReport = undefined;
-    };
-
-    const jumpQueue = (key: "attention" | "ready") => {
-      loadList({ scope, tab: 0, filter: inboxSections.findIndex(s => s.key === key) + 1 });
-      cursor = items[0] && itemKey(items[0]);
-    };
-    const select = (action: ReturnType<typeof nav.input>) => {
-      const index = items.findIndex((candidate) => itemKey(candidate) === cursor);
-      const next = items[move(action, index, page, items.length - 1)];
-      if (next) cursor = itemKey(next);
-    };
-    const enterItem = (item?: Item) => {
-      if (!item) return;
-      const row = rowFor(item);
-      if (row && openLabel(row)) openChat(row);
-      else if (item.kind === "project") setScope(item.id);
-      else read(item);
-    };
-
-    const handleInput = (key: string) => {
-      if (closed) return;
-      feedback = undefined;
-      if (findOrigin) {
-        // Plain text belongs to Input even when a list navigation key is
-        // remapped to a letter. The physical arrows/Enter still work in Find.
-        const physical = (Object.keys(findKeys) as (keyof typeof findKeys)[]).find((candidate) => matchesKey(key, candidate));
-        const printable = (key.length === 1 && !/\p{Cc}/u.test(key)) || decodeKittyPrintable(key) !== undefined;
-        const action = physical ? findKeys[physical] : printable ? undefined : nav.input(key, false);
-        if (action === "cancel") {
-          search.setValue(findOrigin.query);
-          ({ cursor, windowAnchor } = findOrigin);
-          stopFind();
-          rebuild();
-        } else if (action === "confirm") {
-          if (selected()) { stopFind(); enterItem(selected()); }
-        } else if (action) select(action);
-        else if (matchesKey(key, "tab") || (!printable && keys.matches(key, "tui.input.tab"))) stopFind();
-        else {
-          const previous = search.getValue();
-          search.handleInput(key);
-          const safe = terminalText(search.getValue()).replace(/\n/g, " ");
-          if (safe !== search.getValue()) search.setValue(safe);
-          if (safe !== previous) { cursor = windowAnchor = undefined; rebuild(); }
+      // A jump has its own list so Esc restores the previous filter even if
+      // Find was used in an earlier blocker jump.
+      goTo({ tab: "Workers", blockerList: { ...freshList("Workers"), cursor: first.key } });
+    }
+    function openDetail(ref: Ref) { showDetail(view, ref); previewFocused = false; }
+    function linked(ref: Ref, body: Body): Choice[] {
+      const result: Choice[] = [];
+      const seen = new Set<string>();
+      function link(label: string, target: Ref) {
+        const key = refKey(target);
+        if (seen.has(key) || sameRecord(ref, target)) return;
+        seen.add(key);
+        result.push({ label, choose: () => openDetail(target) });
+      }
+      const card = task(ref);
+      const related = card?.id ?? chat(ref)?.task ?? body.entry?.task;
+      if (!related) return result;
+      const parent = data.board.tasks.find(t => t.id === related && t.project === ref.project);
+      if (parent) link(`Task · ${parent.label} ${parent.title}`, taskRef(parent));
+      const chats = data.board.rows.filter(r => r.project === ref.project && r.task === related);
+      for (const r of chats) link(`Related chat · ${r.title} (not pinned)`, { kind: "chat", id: r.id, project: ref.project });
+      if (card || chat(ref)) for (const e of data.board.library.filter(e => e.project === ref.project && e.task === related)) {
+        link(`Related file · ${entryFilename(e)} @${e.revision}`, entryRef(e));
+      }
+      for (const e of body.history ?? []) {
+        if (e.document && e.revision) link(`${e.kind} · ${e.note} @${e.revision}`,
+          { kind: "entry", id: e.document, project: ref.project, revision: e.revision });
+        if (e.chat && !chats.some(c => c.id === e.chat) && data.board.rows.some(c => c.id === e.chat && c.project === ref.project)) {
+          const r = data.board.rows.find(c => c.id === e.chat)!;
+          link(`${e.kind} · ${r.title}`, { kind: "chat", id: r.id, project: ref.project });
         }
-        return;
       }
-      const action = nav.input(key);
-      const tabKey = keys.matches(key, "tui.input.tab");
-      const detail = activeDetail();
-      if (!action && !tabKey && matchesKey(key, "q")) return close();
-      if (popup) {
-        if (action === "cancel") { popup = undefined; return; }
-        if (popup === "help") { helpScroll = move(action, helpScroll, page, maxScroll); return; }
-        const list = choices(popup);
-        const index = choiceIndex(list);
-        const option = list[index];
-        if (action === "confirm" && option) {
-          if (popup === "scope") setScope(option.id || undefined);
-          else if (popup === "filter") { filter = Number(option.id); rebuild(); }
-          else if (popup === "actions") {
-            const command = contextActions(activeItem()).find(command => command.key === option.id);
-            if (command) return close(command.action);
-          } else if (option.item) read(option.item);
-          popup = undefined;
-        } else if (action) {
-          choice = move(action, index, page, list.length - 1);
-          choiceId = list[choice]?.id;
-        } else if (popup === "links" && matchesKey(key, "o")) {
-          const row = rowFor(option?.item);
-          if (row && openLabel(row)) openChat(row);
-        } else if (popup === "scope" && tabKey) popup = undefined;
-        return;
+      return result;
+    }
+    const canOpenChat = (row?: Chat) => Boolean(row && (row.attached ? options.rex && row.block : row.path));
+    function openAction(ref: Ref | undefined): ProjectAction | undefined {
+      if (!ref) return;
+      if (ref.kind === "entry") return { kind: "open-leaf", ref };
+      const row = chat(ref);
+      if (row && row.id !== self && canOpenChat(row) && data.board.projects.some(p => p.name === ref.project && p.archivedAt == null)) {
+        return { kind: "open-chat", ref };
       }
-      if (action === "cancel") {
-        if (detail) { history.pop(); renderedReport = undefined; maxScroll = 0; }
-        else if (scope && fromAll) setScope();
-        else close();
-        return;
-      }
-      if (action === "confirm") {
-        if (!detail) enterItem(selected());
-        return;
-      }
-      if (action) {
-        if (detail) {
-          detail.scroll = move(action, detail.scroll, page, maxScroll);
-          detail.anchor = undefined;
-          renderedReport = undefined;
-        } else select(action);
-        return;
-      }
-      const item = activeItem();
-      const row = rowFor(item);
-      if (tabKey) { showPopup("scope"); return; }
-      if (matchesKey(key, "?")) { showPopup("help"); return; }
-      if (actionsKey && matchesKey(key, actionsKey)) { showPopup("actions"); return; }
-      if (matchesKey(key, "h")) return close({ kind: "handoffs" });
-      if (!archived && current && matchesKey(key, "c")) return close({ kind: "home", project: current });
-      const command = contextActions(item).find(command => nav.free(command.key) && matchesKey(key, command.key));
-      if (command) return close(command.action);
-      if (matchesKey(key, "o") && row && openLabel(row)) return openChat(row);
-      if (matchesKey(key, "shift+tab")) { setScope(); return; }
-      if (matchesKey(key, "s") && item?.project) { setScope(item.project); return; }
-      if (matchesKey(key, "b")) { jumpQueue("attention"); return; }
-      if (matchesKey(key, "r")) { jumpQueue("ready"); return; }
-      const directTab = tabKeys.findIndex((candidate) => matchesKey(key, candidate));
-      const nextTab = directTab >= 0 ? directTab
-        : !detail && matchesKey(key, "left") ? (tab + tabs.length - 1) % tabs.length
-        : !detail && matchesKey(key, "right") ? (tab + 1) % tabs.length : tab;
-      if (nextTab !== tab) { loadList({ scope, tab: nextTab }); return; }
-      if (detail && directTab === tab) { history.length = 0; return; }
-      if (detail) {
-        if (matchesKey(key, "l") && linksFor(detail.ref).length) { showPopup("links"); return; }
-        if (matchesKey(key, "a") && renderedReport && row?.id === renderedReport.worker.id &&
-            renderedReport.width === tui.terminal.columns && renderedReport.height === tui.terminal.rows) {
-          const { id, updated, reportId } = renderedReport.worker;
-          renderedReport = undefined;
-          feedback = seen(id, updated, reportId) ? "Result marked seen." : "Result changed. Review the latest version first.";
-          requestRefresh();
-        }
-        return;
-      }
-      if (matchesKey(key, "/")) { startFind(); return; }
-      if (matchesKey(key, "f")) { showPopup("filter"); return; }
-      if (matchesKey(key, "0")) { loadList({ scope, tab }); return; }
-      if (item && item.kind !== "project" && matchesKey(key, "space")) read(item);
-    };
+    }
+    const openLabel = (action?: ProjectAction) => action?.kind === "open-leaf" ? "View in Leaf"
+      : action?.kind === "open-chat" ? options.rex ? "Open chat in Rex" : "Resume chat" : "";
 
-    const help = [
-      hints(shortcut("b", "Needs you"), shortcut("r", "Ready to read"), shortcut("0", "Reset search and filter")),
-      hints(shortcut("1", "Overview"), shortcut("2", "Tasks"), shortcut("3", "Library")),
-      hints(nav.label("tab", "Choose project"), shortcut("shift+tab", "All projects"), shortcut("s", "Selected project")),
-      hints(shortcut("/", "Find"), shortcut("f", "Filter"), "←/→ Change view"),
-      hints(nav.move && `${nav.move} Move`, nav.hint("pageUp") && nav.hint("pageDown") && `${nav.hint("pageUp")}/${nav.hint("pageDown")} Page`, "Home/End First/last"),
-      hints(nav.label("confirm", "Open selected"), shortcut("space", "Details"), actionsKey && shortcut(actionsKey, "Actions")),
-      hints(shortcut("l", "Related work in detail"), shortcut("o", "Open related chat directly")),
-      hints(shortcut("g", "Selected project's Coordinator"), shortcut("c", "My Coordinator")),
-      hints(shortcut("a", "Mark visible result seen"), shortcut("h", "Handoffs for this chat")),
-      hints(shortcut("shift+n", "New project"), shortcut("w", "Web library"), shortcut("x", "Archive my project (Coordinator)")),
-      hints(nav.label("cancel", "Back"), shortcut("q", "Close board")),
-    ].filter(Boolean);
-    const detailLines = (item: Item, width: number, passive = false) => {
+    function detailLines(ref: Ref, body: Body, width: number, passive = false) {
       const lines: string[] = [];
-      const anchors: Anchor[] = [];
-      const add = (field: string, offset: number, text: string) => { lines.push(text); anchors.push({ field, offset }); };
-      const wrap = (field: string, value: string, style: (line: string) => string) => {
-        let offset = 0;
-        for (const raw of terminalText(value).split("\n")) {
-          let fragment = 0;
-          for (const part of wrapTextWithAnsi(raw, width)) {
-            const start = raw.indexOf(part.trim(), fragment);
-            if (start !== -1) fragment = start;
-            add(field, offset + fragment, style(part));
-            fragment += part.trim().length;
+      const field = (label: string, value: string | null | undefined) => {
+        if (value) lines.push(...wrapTextWithAnsi(`${theme.fg("muted", label)} ${terminalText(value)}`, width));
+      };
+      const text = (value: string) => lines.push(...terminalText(value).split("\n").flatMap(line => wrapTextWithAnsi(line, width)));
+      const t = task(ref), r = chat(ref), e = body.entry, worker = managedRun(ref);
+      if (t) {
+        field(`${t.label} ·`, t.title);
+        field("Lane:", lanes.find(l => l.key === t.status)?.label);
+        field("Outcome:", t.outcome);
+        field("Owner:", t.owner);
+        field("Blocker:", t.blocker);
+        field("Next:", t.nextAction);
+        field("Verification:", t.verification);
+        if (!passive) {
+          lines.push("", theme.fg("accent", "Work history"));
+          for (const event of body.history ?? []) {
+            const actor = event.actor && data.board.rows.find(r => r.project === ref.project && r.id === event.actor)?.title;
+            const when = new Date(event.at).toLocaleString();
+            field(`${when} · ${singleLine(actor || (event.actor ? event.actor.slice(0, 8) : "Import"))} · ${event.kind}:`, event.note);
           }
-          offset += raw.length + 1;
+          if (!body.history?.length) lines.push("No recorded events.");
         }
-      };
-      wrap("title", item.title, line => theme.fg("accent", line));
-      add("context", 0, theme.fg("dim", fitHints(width, item.status, item.project ?? "Unfiled", itemType[item.kind])));
-      const field = (name: string, value: string | null | undefined, link = false) => {
-        if (!value?.trim()) return undefined;
-        add(name, -2, "");
-        add(name, -1, theme.fg("muted", name));
-        const start = lines.length;
-        wrap(name, value, part => link ? webLink(value, part) : part);
-        return { start, end: lines.length };
-      };
-      const worker = rowFor(item);
-      const task = workerTask(item);
-      const entry = item.kind === "entry" ? data.entries.get(item.id) : undefined;
-      let result: ReturnType<typeof field>;
-      if (worker) {
-        if (worker.state === "ready") result = field("Ready report", worker.note ?? "Turn finished. Open the chat for the conversation.");
-        else field(worker.state === "needs-you" ? "Decision needed" : worker.state === "done" ? "Handback" : "Note", worker.note);
-        if (worker.reportNote !== worker.note) field("Last report", worker.reportNote);
-        if (worker.unreadHandoffs) field("Handoffs", `${worker.unreadHandoffs} unread for this chat`);
-        field("Chat", worker.id === self ? "This terminal" : worker.attached
-          ? worker.block ? "Live in Rex (may be hidden)" : "Open in another terminal; return there to interact."
-          : worker.path ? "Saved, not running" : "No saved transcript yet");
-        field("Task", worker.task ? data.tasks.get(worker.task)?.title : undefined);
-        if (!passive) field("Checkout", worker.cwd);
-      }
-      if (task) {
-        if (data.taskStatus(task) === "blocked" && task.status !== "blocked") {
-          field("Blocked", `A linked chat needs you. Recorded status: ${task.status}.`);
+      } else if (r) {
+        field("Ordinary chat ·", r.title);
+        field("Checkout:", r.cwd);
+        field("State:", `${r.state}${r.attached ? r.live ? " · attached" : " · stale heartbeat" : " · saved"}`);
+        field(r.state === "needs-you" ? "Question / input:" : "Note:", r.note);
+        if (r.reportNote && r.reportNote !== r.note) field("Last explicit report:", r.reportNote);
+        if (r.unreadHandoffs) field("Addressed handoffs:", String(r.unreadHandoffs));
+        if (!passive) lines.push("No pinned plan recorded.");
+      } else if (e) {
+        field(`${e.format.toUpperCase()} @${e.revision} ·`, e.title);
+        field("Status:", e.status);
+        field("Source:", e.source);
+        if (!passive) {
+          text(documentReference(e));
+          lines.push("", ...(e.format === "html" ? ["Static HTML · text fallback", ""] : []));
+          text(e.format === "html" ? e.fallback ?? "No text fallback." : e.body);
+        } else text((e.format === "html" ? e.fallback ?? "" : e.body).slice(0, 1000));
+      } else if (worker && data.managed) {
+        field("Managed worker ·", worker.title);
+        field("Saved state:", worker.state);
+        field("Checkout:", data.managed.cwd);
+        field("Access:", worker.tools.join(", ") || "No native tools");
+        field("Brief:", worker.brief);
+        field("Question:", worker.blocker?.note);
+        field("Report:", worker.report?.note);
+        field("Closure:", worker.reason);
+        if (worker.operation) field("Unsettled operation:", `${worker.operation.kind} · ${worker.operation.id}`);
+        if (!passive) {
+          field("Expires:", new Date(data.managed.expires).toLocaleString());
+          field("Worker:", worker.id);
+          lines.push("", "Saved ledger view. No pinned Library plan or interactive reattach.");
         }
-        field("Next action", task.nextAction);
-        field("Outcome", task.outcome);
-        field("Verification", task.verification);
-        field("Owner", task.owner);
-      }
-      if (entry) { field("Note", entry.body); field("Source", entry.source, true); }
-      const project = projectFor(item);
-      field("Coordinator", project && (data.workers.get(project.coordinator)?.title ?? project.name));
-      if (!passive) {
-        const updated = worker?.updated ?? task?.updated ?? entry?.updated;
-        if (updated !== undefined) field("Updated", new Date(updated).toLocaleString());
-        if (item.kind !== "project") field("ID", item.id);
-      }
-      return { lines, result, anchors };
-    };
+      } else lines.push("This record is no longer available.");
+      return lines;
+    }
 
-    tick = setInterval(requestRefresh, 1500);
-    tick.unref();
-    closeHook(() => close());
+    const isHot = (row: Item) => view.place.tab === "Workers" && (row.group === "blocked" || row.group === "working");
+    const choicesFor = (menu: Menu) => menu.choices.filter(c => matches(menu.filter?.getValue() ?? "", c.label));
+    function chooseLane(lane: number) {
+      const state = listFor(view);
+      if (state.lane === lane) return;
+      state.lane = lane;
+      state.cursor = undefined;
+      state.index = 0;
+      state.anchor = undefined;
+    }
+    function beginSearch() {
+      const state = listFor(view);
+      searchStart = { index: state.index, anchor: state.anchor, lane: state.lane, cursor: state.cursor };
+      search = new Input();
+      search.setValue(state.query);
+      search.focused = focused;
+    }
+    function keepSearch(query: string) {
+      const state = listFor(view);
+      state.query = query.trim();
+      delete state.reveal;
+      search = undefined;
+      searchStart = undefined;
+      if (view.place.tab === "Tasks" && state.query) {
+        const hits = taskItems(data.board, view.place.scope, state.query);
+        if (hits.length && !hits.some(i => i.group === lanes[state.lane]?.key)) {
+          chooseLane(lanes.findIndex(l => l.key === hits[0]!.group));
+        }
+      }
+    }
+    function handle(key: string) {
+      const current = painted;
+      const frame = current && current.height === tui.terminal.rows && current.columns === tui.terminal.columns ? current : undefined;
+      const navKey = nav.input(key);
+      const input = menu?.filter ?? search;
+      if (input) {
+        // A batch may include the Find key, several text events, and Enter
+        // before Pi renders again. Editable input doesn't target a record.
+        if (matchesKey(key, "escape") || matchesKey(key, "ctrl+c")) return back();
+        if (matchesKey(key, "enter")) {
+          if (menu) choose();
+          else keepSearch(input.getValue());
+          return;
+        }
+        if (menu && (matchesKey(key, "up") || matchesKey(key, "down"))) {
+          menu.at = clamp(menu.at + (matchesKey(key, "up") ? -1 : 1), choicesFor(menu).length - 1);
+        } else {
+          const before = input.getValue();
+          input.handleInput(key);
+          if (menu && before !== input.getValue()) menu.at = 0;
+        }
+        return;
+      }
+      function choose() {
+        if (!menu || frame?.menu !== menu) return;
+        const action = choicesFor(menu)[menu.at];
+        if (action && action === frame.choice) { menu = undefined; action.choose(); }
+      }
+      if (navKey === "cancel") return back();
+      if (menu) {
+        if (navKey === "confirm") choose();
+        else menu.at = move(navKey, menu.at, frame?.page ?? 1, choicesFor(menu).length - 1);
+        return;
+      }
+      const place = view.place, state = listFor(view);
+      if (!frame || frame.place !== place || frame.detail !== place.detail || frame.menu || frame.searching || frame.query !== state.query) return;
+      const selected = frame.item;
+      const ready = state.cursor === selected?.key && frame.lane === state.lane;
+      const ref = place.detail?.ref ?? selected?.ref;
+      const shortcut = (id: KeyId | undefined) => id && !navKey && nav.free(id) && matchesKey(key, id);
+      const t = task(ref);
+      if (navKey === "confirm") {
+        if (!ready || place.detail) return;
+        if (frame.primary) return close(frame.primary);
+        if (ref) return openDetail(ref);
+        if (selected?.key.startsWith("group:") && !isHot(selected)) {
+          if (state.folds.has(selected.group)) state.folds.delete(selected.group);
+          else { state.folds.add(selected.group); delete state.reveal; }
+          painted = undefined;
+        }
+        return;
+      }
+      if (ready && shortcut(menuKey)) return pick("Actions", frame.actions);
+      if (ready && shortcut(helpKey)) return pick("Keys", frame.actions);
+      if (ready && shortcut("l") && frame.links.length) return pick("Links", frame.links);
+      if (ready && shortcut("o") && frame.open) return close(frame.open);
+      if (shortcut("b")) return jumpBlocker();
+      if (shortcut("s") && !frame.managed) return switchProject(place.tab, place.scope ?? ref?.project);
+      if (!frame.managed) for (const [i, tab] of tabs.entries()) if (shortcut(String(i + 1) as KeyId)) return switchTab(tab, ref);
+      if (frame.side && (keys.matches(key, "tui.input.tab") || shortcut("shift+tab")) && !navKey) { previewFocused = !previewFocused; return; }
+      if (place.detail || (frame.side && previewFocused)) {
+        const scroll = place.detail?.scroll ?? state.preview;
+        const next = move(navKey, scroll, frame.page, frame.scrollMax);
+        if (place.detail) place.detail.scroll = next;
+        else state.preview = next;
+        return;
+      }
+      if (shortcut("/")) return beginSearch();
+      if (place.tab === "Tasks") {
+        if (shortcut("n") && place.scope && !stale && options.canEdit(place.scope)) return close({ kind: "new-task", project: place.scope });
+        if (shortcut("left") || shortcut("right")) return chooseLane(clamp(state.lane + (shortcut("left") ? -1 : 1), lanes.length - 1));
+        if (ready && t && !stale && options.canEdit(t.project)) {
+          const left = shortcut("shift+left"), right = shortcut("shift+right");
+          if (left || right) {
+            const lane = lanes[state.lane + (left ? -1 : 1)]?.key;
+            if (lane) return close({ kind: "move-task", ref: taskRef(t), expected: t.updated, lane });
+          }
+          if (!state.query && (shortcut("shift+up") || shortcut("shift+down"))) {
+            return close({ kind: "reorder-task", ref: taskRef(t), expected: t.updated, rank: t.rank, direction: shortcut("shift+up") ? -1 : 1 });
+          }
+        }
+      }
+      // All task lanes come from the same snapshot. Movement can use a
+      // destination lane before its selection is painted; record actions cannot.
+      const list = state.lane === frame.lane ? frame.list : frame.taskLists?.[state.lane] ?? [];
+      const from = position(list, state);
+      const next = move(navKey, from, frame.page, list.length - 1);
+      if (next !== from && list[next]) {
+        state.cursor = list[next]!.key;
+        state.index = next;
+        state.preview = 0;
+      }
+    }
+
+    timer = setInterval(() => { dirty = true; tui.requestRender(); }, 1500);
+    timer.unref();
+    mounted = true;
+    options.onClose(() => close());
     return {
       get focused() { return focused; },
-      set focused(value: boolean) { focused = value; search.focused = value && Boolean(findOrigin); },
-      invalidate() { search.invalidate(); },
+      set focused(value: boolean) { focused = value; if (search) search.focused = value; if (menu?.filter) menu.filter.focused = value; },
+      invalidate() { painted = undefined; search?.invalidate(); menu?.filter?.invalidate(); },
       dispose() { close(); },
       handleInput(key: string) {
-        try { handleInput(key); }
-        catch (err) { feedback = singleLine(String(err)).slice(0, 250); }
+        try { handle(key); }
+        catch (err) { message = singleLine(String(err)); }
         if (!closed) tui.requestRender();
       },
       render(width: number) {
-        if (refreshPending) refresh();
+        if (dirty) refresh();
         const height = Math.max(1, tui.terminal.rows);
-        const compact = width < 58 || height < 12;
-        const short = height < 8;
-        const indent = width >= 60 ? "  " : "";
-        const inner = Math.max(1, width - indent.length);
-        const keys = (...parts: (string | false | undefined)[]) => fitHints(inner, ...parts);
-        const detail = activeDetail();
-        const item = activeItem();
-        const worker = rowFor(item);
-        const linked = detail && !popup ? linksFor(detail.ref) : [];
-        const scopeLabel = archived ? scope ? `${scope} (archived)` : "Archived projects" : scope ?? "All projects";
-        const title = width < 30 ? scopeLabel : `Projects / ${scopeLabel}`;
-        const filterLabel = filters[tab]![filter - 1];
-        const activeQuery = singleLine(search.getValue());
-        const refined = Boolean(filterLabel || activeQuery);
-        const status = refreshError ?? feedback;
-        const header = [theme.fg("accent", refreshError ? `Stale · ${title}` : title)];
-        const footer: string[] = [];
-        const back = nav.label("cancel", detail || popup ? "Back" : scope && fromAll ? "All projects" : "Close");
-        const actions = actionsKey && shortcut(actionsKey, "Actions");
-        const helpKey = shortcut("?", "Keys");
-        const scopeKey = nav.label("tab", "Scope");
-        const create = !archived && shortcut("shift+n", "New project");
-        const open = openLabel(worker);
-        const verb = item?.kind === "project" ? "Drill in" : open || (worker ? "Read chat" : item?.kind === "task" ? "Read task" : "Read note");
-        const primary = item ? (findOrigin ? `Enter ${verb}` : nav.label("confirm", verb))
-          : findOrigin ? undefined : refined ? shortcut("0", "Clear filters") : !data.projects.size && create;
-        const details = item && item.kind !== "project" && shortcut("space", "Details");
-        if (popup) {
-          const label = { scope: "Choose project", filter: tab === 0 ? "Filter by queue" : "Filter by status",
-            links: "Related work", help: "Keyboard help", actions: "Actions" }[popup];
-          header.push(theme.fg("muted", label));
-          const options = choices(popup);
-          const relatedChat = popup === "links" ? rowFor(options[choiceIndex(options)]?.item) : undefined;
-          const relatedOpen = openLabel(relatedChat);
-          footer.push(keys(popup !== "help" && options.length > 0 && nav.label("confirm", popup === "links" ? "Details" : "Select"),
-            back, relatedOpen && shortcut("o", relatedOpen)));
-        } else if (detail) {
-          if (!short) header.push(theme.fg("muted", `${itemType[detail.ref.kind]} details`));
-          footer.push("", "");
-        } else {
-          if (!short) header.push(tabs.map((name, i) => theme.fg(i === tab ? "accent" : "dim",
-            i === tab ? `[${i + 1} ${name}]` : `${i + 1} ${name}`)).join("  "));
-          if (findOrigin) {
-            const input = search.render(inner);
-            if (short) header.unshift(...input);
-            else header.push(...input);
-          } else if (activeQuery) header.push(theme.fg("muted", `Find: ${activeQuery}`));
-          const quiet = !refined && tab === 0 && !queueCounts.slice(0, 4).some(Boolean) && data.projects.size > 0;
-          if (!short || (filterLabel && !findOrigin)) header.push(theme.fg("muted", keys(
-            filterLabel ? `${filterLabel} · ${items.length} shown` : quiet ? "No work waiting" : tab === 0 ? shortcut("b", `Needs you ${queueCounts[0] ?? 0}`) : "All statuses",
-            tab === 0 && !filterLabel && !quiet && shortcut("r", `To read ${queueCounts[2] ?? 0}`),
-            quiet && (queueCounts[4] ?? 0) > 0 && `${queueCounts[4]} done`,
-            !compact && shortcut("f", "Filter"),
-          )));
-          footer.push(findOrigin ? keys(primary, "Esc Cancel", "Tab Keep filter") : keys(primary, details, back, !compact && actions, helpKey));
-          if (!findOrigin) footer.push(keys(scopeKey, shortcut("/", "Find"), shortcut("f", "Filter"), compact && actions, shortcut("h", "My handoffs")));
+        const compact = width < 40 || height < 9;
+        const place = view.place, state = listFor(view), detail = place.detail;
+        const tab = place.tab, scope = place.scope, query = search?.getValue().trim() ?? state.query;
+        const all = data.board, project = all.projects.find(p => p.name === scope), managed = data.managed;
+        const archived = project?.archivedAt != null;
+        const isWorkers = tab === "Workers", isLibrary = tab === "Library";
+        const tasks = tab === "Tasks" ? taskItems(all, scope, query, state.reveal) : [];
+        const workers = isWorkers ? managed ? managedItems(managed, query) : workerItems(all, scope, query, place.archived) : [];
+        const files = isLibrary ? libraryItems(all, scope, query) : [];
+        const hasBlockers = workers.filter(i => i.group === "blocked").length, running = workers.filter(i => i.group === "working").length;
+        const taskLists = tasks.length ? lanes.map(lane => {
+          const cards = tasks.filter(i => i.group === lane.key);
+          const folded = !query && state.folds.has(lane.key);
+          if (!folded) return cards;
+          return [groupHeader(lane.key, lane.label, cards.length, true), ...cards.filter(c => c.key === state.reveal)];
+        }) : undefined;
+        // A live move can change the selected task's lane. Follow its UUID.
+        const relocated = tasks.find(t => t.key === state.cursor);
+        if (relocated) state.lane = lanes.findIndex(l => l.key === relocated.group);
+        const list = workers.length ? grouped(workers, queues, state.folds, query)
+          : files.length ? grouped(files, folders, state.folds, query) : taskLists?.[state.lane] ?? [];
+        const at = position(list, state);
+        const selected = list[at];
+        const ref = detail?.ref ?? selected?.ref;
+        state.index = at;
+        if (!search) state.cursor = selected?.key;
+        let bodyData: Body = {};
+        let readError = "";
+        if (ref && (detail || width >= 94 && tab !== "Tasks") && !stale) {
+          try { bodyData = options.read(ref); } catch (err) { readError = singleLine(String(err)); }
         }
-        if (status && (!short || !refreshError)) header.push(theme.fg("warning", status));
-        // Never spend the last usable rows on decorative chrome.
-        const { top, bottom, page: room } = screenLayout(height, header.slice(0, short ? Math.min(2, height - 2) : 6), footer);
-        page = room;
-        let body: string[];
-        renderedReport = undefined;
-        const listPage = <T,>(list: T[], index: number, format: (value: T) => string) => {
-          const start = Math.floor(Math.max(0, index) / page) * page;
-          return list.slice(start, start + page).map((value, i) => {
-            const selected = start + i === index;
-            return theme.fg(selected ? "accent" : "text", `${selected ? "›" : " "} ${singleLine(format(value))}`);
-          });
-        };
-        if (popup === "help") {
-          const lines = help.flatMap((line) => wrapTextWithAnsi(line, inner));
-          maxScroll = Math.max(0, lines.length - page);
-          helpScroll = clamp(helpScroll, maxScroll);
-          body = lines.slice(helpScroll, helpScroll + page);
-        } else if (popup) {
-          const list = choices(popup);
-          body = list.length ? listPage(list, choiceIndex(list), (option) => option.label) : ["No linked items."];
-        } else if (detail) {
-          const { lines, result, anchors } = item ? detailLines(item, Math.min(inner, 110))
-            : { lines: ["This item is no longer in the registry."], result: undefined, anchors: [] };
-          maxScroll = Math.max(0, lines.length - page);
-          const anchor = detail.anchor;
-          const mapped = anchor ? anchors.findLastIndex(a => a.field === anchor.field && a.offset <= anchor.offset) : -1;
-          detail.scroll = clamp(mapped < 0 ? detail.scroll : mapped, maxScroll);
-          detail.anchor = anchors[detail.scroll];
-          body = lines.slice(detail.scroll, detail.scroll + page);
-          if (maxScroll && top.length > 1) top[1] += theme.fg("dim", ` · ${detail.scroll + 1}–${detail.scroll + body.length}/${lines.length}`);
-          const reportVisible = worker && result && result.start < detail.scroll + page && result.end > detail.scroll;
-          if (bottom.length) {
-            const mark = reportVisible && shortcut("a", "Mark seen");
-            if (worker && mark && inner >= mark.length) renderedReport = { worker, width, height };
-            bottom[0] = keys(mark, back, open && shortcut("o", open), nav.move && `${nav.move} Scroll`);
-            if (bottom.length > 1) bottom[1] = keys(linked.length > 0 && shortcut("l", `Related (${linked.length})`),
-              actions, helpKey, shortcut("h", "My handoffs"));
-          }
-        } else if (items.length) {
-          const inspector = width >= 100 && height >= 25 && !findOrigin && item;
-          const right = inspector ? Math.min(50, Math.floor(inner * 0.39)) : 0;
-          const left = right ? inner - right - 3 : inner;
-          const window = sectionWindow(items, cursor, windowAnchor, room);
-          windowAnchor = window.anchor;
-          body = [];
-          for (let i = window.start; i < window.end; i++) {
-            const record = items[i]!;
-            if (room > 1 && record.queue && (i === window.start || record.queue !== items[i - 1]?.queue)) {
-              const section = inboxSections.findIndex(s => s.key === record.queue);
-              body.push(theme.fg("muted", fit(`${inboxSections[section]!.label} (${queueCounts[section]})`, left)));
+        const side = !detail && !menu && !search && ref !== undefined && tab !== "Tasks" && width >= 94 && height >= 12;
+        if (!side) previewFocused = false;
+        const links = detail ? linked(detail.ref, bodyData) : [];
+        const open = !stale ? openAction(ref) : undefined;
+        const primary = !detail && isLibrary && entry(ref)?.format === "html" ? open : undefined;
+        const labelled = (key: KeyId | undefined, label: string) => hint(key, label) || label;
+        const actions: Choice[] = [];
+        const add = (label: string, action: ProjectAction) => actions.push({ label, choose: () => close(action) });
+        if (open) add(labelled("o", openLabel(open)), open);
+        if (!detail && selected?.ref && !primary) actions.push({ label: nav.label("confirm", "Details"), choose: () => openDetail(selected.ref!) });
+        if (links.length) actions.push({ label: labelled("l", "Links"), choose: () => pick("Links", links) });
+        if (ref?.kind === "entry" && (bodyData.revisions?.length ?? 0) > 1) {
+          const revisions = bodyData.revisions!.map(e => ({ label: `${entryFilename(e)} @${e.revision} · ${e.status}`,
+            choose: () => openDetail(entryRef(e)) }));
+          actions.push({ label: "Revision history", choose: () => pick("Revision history", revisions) });
+        }
+        const e = entry(ref), row = chat(ref), card = task(ref);
+        if (!stale && !managed && ref) {
+          const edit = options.canEdit(ref.project);
+          if (card && edit) {
+            add("Edit task…", { kind: "edit-task", ref, expected: card.updated });
+            add("Move task…", { kind: "move-task", ref, expected: card.updated });
+            if (card.status !== "done") add("Link an ordinary chat…", { kind: "link-chat", ref, expected: card.updated });
+            if (!query && !detail) for (const dir of [-1, 1] as const) {
+              add(labelled(dir === -1 ? "shift+up" : "shift+down", dir < 0 ? "Move up in lane" : "Move down in lane"),
+                { kind: "reorder-task", ref, expected: card.updated, rank: card.rank, direction: dir });
             }
-            const row = rowFor(record);
-            const selected = itemKey(record) === cursor;
-            body.push(theme.fg(selected ? "accent" : "text", listRow(record, selected, left, !scope, row?.id === self, row?.unreadHandoffs ?? 0)));
           }
-          // Page keys move by records, not by the number of painted headings.
-          page = Math.max(1, window.end - window.start);
-          if (bottom.length > 1 && window.end - window.start < items.length) {
-            bottom[1] = keys(`${window.start + 1}–${window.end} of ${items.length}`, nav.move && `${nav.move} More`, bottom[1]);
+          if (e && edit && (e.status === "draft" || e.status === "accepted")) {
+            add(e.status === "draft" ? "Accept this revision…" : "Supersede this revision…",
+              { kind: "decision", ref, decision: e.status === "draft" ? "accepted" : "superseded" });
           }
-          if (inspector) {
-            const preview = [theme.fg("muted", fitHints(right, "Inspector", shortcut("space", "Details"))), "", ...detailLines(inspector, right, true).lines];
-            body = Array.from({ length: room }, (_, i) => `${fit(body[i] ?? "", left, true)} ${theme.fg("dim", "│")} ${fit(preview[i] ?? "", right)}`);
+          if (row && all.projects.some(p => p.name === row.project && p.archivedAt == null) &&
+              (row.state === "ready" || (row.state === "done" && row.reportState === "done"))) {
+            add("Mark result read…", { kind: "read-result", ref, updated: row.updated, receipt: row.reportId, title: row.title, note: row.note });
+          }
+        }
+        if (!stale && !managed) {
+          if (project && archived) add("Reopen project…", { kind: "reopen", project: project.name });
+          else if (project && options.canEdit(project.name)) {
+            add(labelled("n", "New task…"), { kind: "new-task", project: project.name });
+            add("Archive project…", { kind: "archive", project: project.name });
+          } else {
+            const target = project ?? all.projects.find(p => p.name === ref?.project);
+            if (target && target.archivedAt == null && canOpenChat(all.rows.find(row => row.id === target.coordinator && row.project === target.name))) {
+              add("Open Coordinator", { kind: "home", project: target.name });
+            }
+          }
+        }
+        if (!detail) actions.push({ label: labelled("/", "Find in this view"), choose: beginSearch });
+        if (!detail && tab === "Tasks") actions.push({ label: "Go to lane…", choose: () => pick("Task lanes",
+          lanes.map((lane, i) => ({ label: lane.label, choose: () => chooseLane(i) })), state.lane) });
+        if (!managed) {
+          actions.push({ label: labelled("s", "Switch project"), choose: () => switchProject(tab, scope ?? ref?.project) });
+          for (const [i, target] of tabs.entries()) if (target !== tab) actions.push({ label: labelled(String(i + 1) as KeyId, target), choose: () => switchTab(target, ref) });
+        }
+        actions.push({ label: labelled("b", "Jump to blockers"), choose: jumpBlocker });
+        if (options.handoffs && !managed) add("My handoffs", { kind: "handoffs" });
+        add(managed ? "Change managed store…" : "Inspect a managed store…", { kind: "inspect-store" });
+        if (!managed) {
+          add("Verified launch instructions", { kind: "launch-help" });
+          if (!stale) add("New project…", { kind: "new-project" });
+        }
+
+        const hints = (...parts: (string | false | undefined)[]) => fitHints(width, ...parts);
+        const text = (color: "accent" | "dim" | "muted" | "warning" | "text", value: string) => theme.fg(color, value);
+        const scopeLabel = managed ? compact ? "Saved" : `Saved managed · ${singleLine(managed.dir)}` : scope ? `${scope}${archived ? " · archived" : ""}`
+          : place.archived ? "All archived" : compact ? "All" : "All active projects";
+        const tabLine = tabs.map((t, i) => t === tab ? `[${i + 1} ${t}]` : `${i + 1} ${t}`).join("  ");
+        const counts = `B${hasBlockers} W${running}`;
+        const title = compact ? `${stale ? "Stale " : ""}[${tabs.indexOf(tab) + 1} ${tab[0]}] ${scopeLabel}${isWorkers ? ` · ${counts}` : ""}`
+          : `${stale ? "Stale · " : ""}Pi Projects / ${scopeLabel}${isWorkers ? ` · Blocked ${hasBlockers} · Working ${running}` : ""}`;
+        const headers = [text("accent", title)];
+        const footer: string[] = [];
+        const openShort = open?.kind === "open-chat" && options.rex && compact ? "Rex" : openLabel(open);
+        const html = primary?.kind === "open-leaf";
+        const editing = Boolean(menu?.filter || search);
+        const mainAction = menu ? menu.filter ? "Enter Select" : nav.label("confirm", "Select") : search ? "Enter Keep filter" : detail
+          ? open && hint("o", openShort) : selected && (selected.ref || !isHot(selected)) ? nav.label("confirm", html ? "View HTML in Leaf" : selected.ref ? (isLibrary ? "Reader" : "Details") : "Toggle") : "";
+        const cancel = editing ? "Esc Back" : nav.label("cancel", "Back");
+        const tools = menu ? hints(menu.filter ? "↑/↓ Move" : nav.move && `${nav.move} Move`, cancel)
+          : search ? cancel : hints(hint(menuKey, "Actions"), hint(helpKey, "Keys"), cancel);
+        footer.push(hints(mainAction, detail && links.length > 0 && hint("l", "Links"), !detail && !menu && !search && !html && open && hint("o", openShort),
+          side && nav.label("tab", previewFocused ? "List" : "Preview"), !detail && tab === "Tasks" && !menu && !search && hint("left", "→ Lane"),
+          !detail && !menu && !search && !stale && tab === "Tasks" && scope && options.canEdit(scope) ? hint("n", "New") : "",
+          !detail && !menu && !search && hint("/", "Find"), !detail && !menu && !search && !managed && hint("s", "Project")));
+        if (height >= 5) footer.push(tools);
+        else footer[0] = hints(mainAction, menu || search ? cancel : hint(menuKey, "Actions"));
+        if (!compact && !menu && !detail && !managed) headers.push(text("muted", tabLine));
+        if (menu) {
+          if (compact) headers[0] = text("accent", menu.title);
+          else headers.push(text("accent", menu.title));
+          if (menu.filter) headers.push(...menu.filter.render(width));
+        } else if (search) headers.push(...search.render(width));
+        else if (detail && !compact) headers.push(text("muted", ref?.kind === "entry" ? "Library reader" : "Details"));
+        else if (tab === "Tasks" && !detail && width < 96) headers.push(text("muted", lanes.map((l, i) => {
+          const label = `${width < 60 ? l.short : l.label} ${tasks.filter(t => t.group === l.key).length}`;
+          return i === state.lane ? `[${label}]` : label;
+        }).join(width < 60 ? " " : " · ")));
+        if (query && !search && !menu && !detail && !compact) headers.push(text("muted", `Find: ${singleLine(query)}`));
+        if (!menu && !search && (stale || message || readError) && (!compact || !isWorkers || !workers.length || detail)) {
+          headers.push(text("warning", stale ?? (readError || message || "")));
+        }
+        const bottom = footer.slice(0, Math.max(0, height - 2));
+        // At narrow heights, preserve attention rows before optional chrome.
+        const reserved = isWorkers && !menu && !search && !detail && hasBlockers && running ? Math.min(3, Math.max(1, height - bottom.length - 1)) : 1;
+        const top = headers.slice(0, Math.max(0, height - bottom.length - reserved));
+        const page = Math.max(1, height - top.length - bottom.length);
+        // A lane caption is not a card. Leave room for the selected card;
+        // with only one body row, render the selected lane as a list instead.
+        const columnLayout = taskLists && !menu && !detail && width >= 96 && page >= 2;
+        let scrollMax = 0;
+        let output: string[];
+        const picks = menu ? choicesFor(menu) : [];
+        if (menu) {
+          menu.at = clamp(menu.at, picks.length - 1);
+          const start = Math.floor(menu.at / page) * page;
+          output = picks.slice(start, start + page).map((c, i) => text(i + start === menu!.at ? "accent" : "text",
+            `${i + start === menu!.at ? ">" : " "} ${singleLine(c.label)}`));
+          if (!output.length) output.push("No choices match.");
+        } else if (detail) {
+          const lines = readError ? [readError] : detailLines(detail.ref, bodyData, width);
+          scrollMax = Math.max(0, lines.length - page);
+          detail.scroll = clamp(detail.scroll, scrollMax);
+          output = lines.slice(detail.scroll, detail.scroll + page);
+        } else if (columnLayout) {
+          const cell = Math.floor((width - 9) / 4);
+          const columns = lanes.map((l, i) => {
+            const here = state.lane === i;
+            const cards = taskLists[i]!;
+            const folded = state.folds.has(l.key) && !query;
+            const caption = `${here ? ">" : folded ? "+" : " "} ${l.label} (${tasks.filter(t => t.group === l.key).length})`;
+            const window = listWindow(cards, here ? at : 0, page - 1, here ? state.anchor : undefined);
+            if (here) state.anchor = window.anchor;
+            const rows = window.rows.map(r => {
+              const current = here && r.key === selected?.key;
+              const line = r.ref ? renderRow(r, current, cell, false, false, focused)
+                : current ? `${focused ? ">" : "·"} ${nav.label("confirm", "Expand") || r.label}` : "";
+              return text(current ? "accent" : "text", fit(line, cell, true));
+            });
+            return [text(here ? "accent" : "muted", fit(caption, cell, true)), ...rows];
+          });
+          output = Array.from({ length: page }, (_, i) => columns.map(c => c[i] ?? " ".repeat(cell)).join(" │ "));
+        } else if (list.length) {
+          const right = side ? Math.min(48, Math.floor(width * 0.4)) : 0;
+          const left = right ? width - right - 3 : width;
+          const window = isWorkers ? workerWindow(list, at, page, state.anchor) : listWindow(list, at, page, state.anchor);
+          state.anchor = window.anchor;
+          output = window.rows.map(r => text(r.key === selected?.key ? "accent" : r.ref ? "text" : "muted",
+            renderRow(r, r.key === selected?.key, left, isWorkers, !scope && !managed, focused && !previewFocused)));
+          if (side) {
+            const lines = readError ? [readError] : detailLines(ref!, bodyData, right, true);
+            scrollMax = Math.max(0, lines.length - Math.max(1, page - 1));
+            state.preview = clamp(state.preview, scrollMax);
+            const rightLines = [text(previewFocused ? "accent" : "muted", `${previewFocused ? ">" : " "} Preview`), ...lines.slice(state.preview, state.preview + page - 1)];
+            output = Array.from({ length: page }, (_, i) => `${fit(output[i] ?? "", left, true)} │ ${fit(rightLines[i] ?? "", right)}`);
           }
         } else {
-          const empty = refreshError ? "No current snapshot." : refined || findOrigin ? "No matching records."
-            : !data.projects.size ? archived ? "No archived projects." : "No active projects."
-            : tab === 0 ? "Nothing waiting in this scope." : tab === 1 ? "No tasks yet." : "No Library notes yet.";
-          body = [empty];
+          output = [query ? "No matches." : stale ? "No current snapshot." : managed ? "No saved worker runs." : !all.projects.length
+            ? "No projects yet · Actions → New project" : isWorkers ? "No workers or task blockers in this scope." : isLibrary
+              ? "Library is empty. Ask the coordinator for a plan or report." : tasks.length ? "No cards in this lane." : "No tasks yet · Actions → New task"];
         }
-        // Fill the viewport rectangle so old transcript lines don't show through.
-        return fillScreen(top, body, bottom.map(line => theme.fg("dim", line)), width, room, indent);
+        painted = { list, taskLists, ...(selected ? { item: selected } : {}), place, detail, query, searching: Boolean(search), lane: state.lane,
+          menu, choice: menu && picks[menu.at], page: columnLayout ? page - 1 : page, side, scrollMax, actions, links,
+          ...(open ? { open } : {}), ...(primary ? { primary } : {}), columns: tui.terminal.columns, height, managed: Boolean(managed) };
+        return fillScreen(top, output, bottom.map(line => text("dim", line)), width, page);
       },
     };
   }, fullScreen);

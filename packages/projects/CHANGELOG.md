@@ -14,6 +14,12 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- Open Tasks, Library, and Workers from one `/projects` screen. Prioritize
+  cards with stable IDs, review saved file revisions, and read Markdown or
+  static HTML in Leaf without running a dashboard. Upgrade an existing
+  registry offline; `/project` remains a deprecated alias.
+  ([#11](https://github.com/rwjblue/pi-projects/pull/11))
+
 - If you run workers from an ordinary project chat today, start a coordinator
   with `pi-projects launch` instead. Choose Local tools for edits and shell
   commands or Inspect for read-only work; workers no longer ask for routine

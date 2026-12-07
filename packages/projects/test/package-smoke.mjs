@@ -8,7 +8,6 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { createRequire } from "node:module";
 import { DatabaseSync } from "node:sqlite";
 import { withRpc } from "./rpc-fixture.mjs";
-import { checkDashboardAssets, withDashboardCLI } from "./dashboard-fixture.mjs";
 
 assert.ok(process.argv[2], "Usage: node test/package-smoke.mjs <Pi CLI JS path> [package directory]");
 const cli = resolve(process.argv[2]);
@@ -47,6 +46,13 @@ try {
     assert.deepEqual(names?.filter((name) => /^projects?(?::|$)/.test(name)).sort(), ["project", "projects"], output);
   }
   assert.deepEqual(JSON.parse(run(boardEntry, ["--json"])), []);
+  assert.equal(existsSync(env.PI_PROJECTS_DIR), false, "Blank Pi and CLI inspection do not initialize a registry.");
+  for (const removed of ["--web", "--watch"]) {
+    const refused = spawnSync(process.execPath, [boardEntry, removed], { cwd: scratch, env, encoding: "utf8", timeout: 10_000 });
+    assert.equal(refused.status, 2);
+    assert.match(refused.stdout, /Open \/projects in Pi/);
+    assert.equal(existsSync(env.PI_PROJECTS_DIR), false);
+  }
   const board = (...args) => run(boardEntry, args);
   await prompt("/project create fresh", "--name", "Not saved");
   const [fresh] = JSON.parse(board("--json", "--project=fresh"));
@@ -66,7 +72,7 @@ try {
   assert.equal(typeof archivedAt(), "number");
   await prompt("/project reopen fresh");
   assert.equal(archivedAt(), null);
-  await prompt("/project new separate");
+  await prompt("/projects new separate");
   const [separate] = JSON.parse(board("--json", "--project=separate"));
   assert.notEqual(separate.id, fresh.id);
 
@@ -85,7 +91,7 @@ try {
   assert.equal(rows[0].id, id, "The original chat was loaded, not forked.");
   assert.match(board("--project=release"), /^Pi Projects · release/);
   assert.match(board(), /^Pi Projects · All chats/);
-  assert.ok(JSON.parse(board("--json")).some((row) => row.project === null), "Raw CLI output still includes standalone chats.");
+  assert.ok(JSON.parse(board("--json")).every((row) => row.project !== null), "A blank launcher doesn't register itself.");
   assert.equal(rows[0].title, "Portable chat");
   assert.equal(rows[0].block, null);
   assert.equal(rows[0].attached, false);
@@ -116,7 +122,7 @@ try {
   await prompt("/project send release Standalone audit is ready.", "--session", standalone);
   const received = JSON.parse(board("--json"));
   assert.equal(received.find((row) => row.id === id).unreadHandoffs, 1);
-  assert.equal(received.find((row) => row.id === standaloneId).project, null);
+  assert.equal(received.find((row) => row.id === standaloneId).project, null, "Raw CLI output still includes explicitly tracked standalone chats.");
   await prompt("/project task Verify the preview rollout", "--session", transcript);
   const store = openRegistry({ file: join(env.PI_PROJECTS_DIR, "durable-board.sqlite") });
   try {
@@ -128,16 +134,6 @@ try {
     assert.equal(tasks[0].outcome, "Verify the preview rollout");
     assert.equal(tasks[0].status, "planned");
   } finally { store.close(); }
-  await withDashboardCLI(boardEntry, { cwd: scratch, env }, async url => {
-    await checkDashboardAssets(url, installedAgent ? "js" : "ts");
-    const response = await fetch(new URL("/api/board", url), {
-      signal: AbortSignal.timeout(5000), headers: { Authorization: `Bearer ${url.hash.slice(1)}` },
-    });
-    assert.equal(response.status, 200);
-    const { rows, tasks } = await response.json();
-    assert.ok(rows.some(row => row.id === id));
-    assert.ok(tasks.some(task => task.outcome === "Verify the preview rollout"));
-  });
   if (!installedAgent) run(cli, ["remove", source]);
   console.log("Installed the package; created, closed, and reopened an ordinary project; resumed a saved chat, delivered a handoff, and refused retired commands.");
 } finally {

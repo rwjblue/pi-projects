@@ -1,7 +1,7 @@
 # Storage and recovery
 
-Projects has no hosted service or synchronization. There are two kinds of
-local records, and they are not inputs to one another.
+Projects has no hosted service or synchronization. Ordinary project registries
+and verified launch stores are local records and are not inputs to one another.
 
 ## Ordinary project registry
 
@@ -10,47 +10,67 @@ local records, and they are not inputs to one another.
 | macOS and Linux | `${XDG_STATE_HOME:-$HOME/.local/state}/pi-projects-durable/durable-board.sqlite` |
 | Windows | `%LOCALAPPDATA%\pi-projects-durable\durable-board.sqlite` |
 
-Set `PI_PROJECTS_DIR` to an absolute, private local directory to select a
-different board. Use the same directory for all its Pi processes and
-dashboards. The registry holds project and chat links, task records, reports,
-library notes, Rex home IDs, and handoffs. It stores paths to Pi transcripts,
-not the transcripts themselves.
+Set `PI_PROJECTS_DIR` to an absolute, private local directory. Use the same
+location for this board's Pi processes. Opening `/projects` reads existing
+records without initializing the registry. Explicit creation starts a new one.
+Keep live state outside a repo, shared drive, or sync folder.
 
-Stop Pi and the dashboard before backing up this database and any SQLite
-sidecars. Back up the linked Pi transcripts separately. Keep your copies
-private; don't use a shared or synced folder for the live files. Restore
-transcripts to their saved paths and use the same registry when reopening a
-project. If a transcript is missing, Projects won't create a replacement.
+SQLite holds task IDs, order, history, handoffs, saved chat links, and all
+Library revisions and metadata. The sibling `documents/` directory holds
+private viewer copies; they can be removed when no panes use them and are
+not required for backup. Pi transcript paths are stored in the registry;
+the transcripts themselves are separate. If a transcript is gone, Projects
+will not create a replacement.
 
-- **Resume:** Run `pi '/project coordinator release'` or the same
-  `/project coordinator release` command in Pi. In Rex it focuses or restores
-  the saved coordinator; outside Rex it switches to the transcript unless it
-  is already attached.
-- **Archive:** `/project close` keeps work records and histories. View
-  `/projects --archived` or run `/project reopen release`.
-- **Chat missing:** Confirm that it was started with saving enabled and
-  that Pi loaded Projects with the intended registry.
+- **Resume:** `/projects coordinator release` from a blank Pi or a project chat.
+- **Archive:** `/projects close` keeps saved records; `/projects --archived`
+  browses them. Use `/projects reopen release` before editing or resuming.
+- **Unresolved retired assignment:** The task can't be closed by treating a
+  dropped legacy worker from the view as finished. Keep the old evidence for
+  reconciliation. Don't resume, re-deliver or import the old assignment into a
+  new launch to clear the task. A new task can track independently verified work.
 
-Supported ordinary records are retained when upgrading. Previous worker
-rows, old intents, and associated databases stay on disk but are not
-executed or included in the ordinary board. Projects refuses unrelated
-SQLite formats. Leave a rejected file intact and select a fresh directory.
+## Upgrade an existing registry
+
+1. **Stop every old Pi process and Projects sidecar that uses this board**,
+   including standalone terminal watchers and browser dashboards. Stop and
+   reconcile any old worker host using it. The format marker only blocks new
+   opens; it cannot evict an already-open old writer. Quit the new Pi as well.
+2. Take a private, matching backup of the old board (including any `-wal` and
+   `-shm` sidecars), linked Pi transcripts, old worker histories and receipts.
+   Keep them together. Restoring one file alone can't undo a tool effect or send.
+3. With the new version installed and `PI_PROJECTS_DIR` still pointing at the
+   ordinary board, run:
+
+   ```sh
+   pi-projects upgrade --offline --backup /private/backups/projects-prd1.sqlite
+   ```
+
+   Use a new filename in an existing private directory. This writes a consistent
+   SQLite backup and performs one transactional PRD1 → PRD2 upgrade. It keeps
+   UUIDs, timestamps, archived records, and dormant associations; imported
+   history starts at a snapshot, not invented events. The command never updates
+   a managed launch store or unrelated database. Browsing never performs it.
+4. Open `/projects` in the new version. If the upgrade failed before commit, the
+   original format remains in place. After cutover prefer rolling forward. To
+   roll back, stop all writers again, restore the coordinated backup and
+   reconcile any IDs or effects exposed since it before writing again. Old
+   versions refuse to open PRD2.
 
 ## Verified launch stores
 
-Each `pi-projects launch --store DIR` creates its own private directory
-with an authority ledger, per-worker SQLite files, and a local host socket.
-`PI_PROJECTS_DIR` does not select a launch. The ordinary board cannot read
-a launch store; use `pi-projects status --store DIR` instead. The
-coordinator's conversation is in memory and is not saved to Pi's history.
+`pi-projects launch --store DIR` creates a fresh private authority ledger,
+per-worker SQLite files, and a local socket. `PI_PROJECTS_DIR` doesn't select
+it. Use `pi-projects status --store DIR` or `/projects workers --store DIR`
+to inspect one saved ledger. This doesn't read the worker database or prove a
+live run has settled. The coordinator's conversation isn't saved to Pi history.
 
-Treat a backup of a launch as an archive, not a runnable session. After
-host loss, use [cleanup and reconciliation](workers.md#close-or-recover)
-on the local store. Old authority is never implicitly restored, and
-restoring files cannot undo a tool effect or model send.
+Treat a launch backup as an archive, not a runnable session. After host loss,
+use [cleanup and reconciliation](workers.md#close-or-recover) on that store.
+Old authority is never implicitly restored.
 
 ## Uninstall
 
 Revoke and reconcile any active launch, then shut down its host. Run
-`pi remove npm:@rwjblue/pi-projects`. Uninstalling leaves local registry,
-worker, and Pi transcript files in place.
+`pi remove npm:@rwjblue/pi-projects`. This leaves your project registry,
+worker histories, and Pi transcripts in place.

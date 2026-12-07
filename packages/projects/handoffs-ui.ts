@@ -170,7 +170,8 @@ export function confirmHandoff(ctx: ExtensionContext, preview: { label: string; 
         const height = Math.max(1, tui.terminal.rows);
         const indent = width > 50 ? "  " : "";
         const inner = Math.max(1, width - indent.length);
-        const { top, bottom, page } = screenLayout(height, [theme.fg("accent", "Review before sending")], [""]);
+        const title = preview.action ? "Review before confirming" : "Review before sending";
+        const { top, bottom, page } = screenLayout(height, [theme.fg("accent", title)], [""]);
         const { columns, rows } = tui.terminal;
         const size = `${columns}:${rows}:${width}`;
         if (preview.exact && size !== geometry) { geometry = size; scroll = 0; covered = 0; }

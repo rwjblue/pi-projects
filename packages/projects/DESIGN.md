@@ -3,11 +3,20 @@
 ## Separate entry points
 
 The Pi extension tracks ordinary saved chats, work records, and handoffs.
-It doesn't expose delegation tools or start a host. The ordinary registry
-retains its previous format for those records, filters legacy worker
-rows, and refuses to attach to a verified launch store. The installed
-package contains no legacy approval engine, native worker launcher, or
-standalone worker client.
+It doesn't expose delegation tools or start a host. Its PRD2 registry
+uses SQLite transactions for task IDs, lane ranks and history, and Library
+revisions. The read model filters retired rows. The write-side Done check
+doesn't treat the absence of a retired row from the view as proof that it
+settled. There is no standalone worker attachment client, dashboard, or
+legacy approval engine in the installed package.
+
+The Workers tab can open one explicitly selected managed ledger for
+read-only status. This does not mix ordinary task IDs with synthetic
+assignment IDs, pin Library revisions into grants, or look up a Durable
+transcript. Managed launches and their controls stay separate. A future
+cross-store link would need explicit provenance and reconciliation of
+partial writes; the board must never invent it from a task title or a
+path found in a report.
 
 `pi-projects launch` is the worker entry point. It binds a fresh private
 SQLite store and Unix socket to the operator objective, canonical checkout

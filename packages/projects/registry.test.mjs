@@ -18,7 +18,7 @@ test("the registry honors portable per-user state locations", () => {
   assert.throws(() => defaultFile({ PI_PROJECTS_DIR: "relative" }, "linux", "/home/person"), /absolute/);
 });
 
-test("Pi and the dashboard can open a new registry at the same time", async () => {
+test("explicit writers can initialize a new registry concurrently", async () => {
   const dir = mkdtempSync(join(tmpdir(), "pi-projects-start-"));
   const gate = new Int32Array(new SharedArrayBuffer(4));
   const source = `

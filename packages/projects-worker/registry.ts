@@ -1,16 +1,20 @@
 import { randomUUID } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, posix, resolve, win32 } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { Project, Statement, Transaction } from "./storage.ts";
 import { createHandoffs, handoffSchema } from "./handoffs.ts";
 import { createWork, workSchema } from "./work.ts";
+import { importWork, recordsSchema } from "./work-records.ts";
 import { managedLedger } from "./managed-authority.ts";
 
 const LEASE_MS = 30_000;
 const LAUNCH_MS = 60_000;
-const APPLICATION_ID = 0x50524431; // Ordinary Projects registry; managed authority has a different format.
+const PRD1 = 0x50524431;
+const APPLICATION_ID = 0x50524432; // PRD2. Old writers reject this, not just a user_version bump.
+const FORMAT = 1;
+const needsUpgrade = "This Projects registry needs an offline upgrade. See pi-projects upgrade --help.";
 export type State = "needs-you" | "interrupted" | "ready" | "working" | "queued" | "idle" | "done";
 export type ReportState = "needs-you" | "ready" | "done";
 export type Chat = {
@@ -59,34 +63,18 @@ export function line(text: string | null | undefined, max = 180) {
   return [...(text ?? "").replace(/[\p{Cc}\p{Cf}\s]+/gu, " ").trim()].slice(0, max).join("");
 }
 
-export function openRegistry({ file = defaultFile(), now = Date.now, alive = livePid } = {}) {
-  file = resolve(file);
-  if (existsSync(managedLedger(dirname(file)))) throw new Error("Use pi-projects status --store for managed assignments. Ordinary Projects cannot attach to this store.");
-  mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
-  const db = new DatabaseSync(file);
-  try {
-    db.exec("PRAGMA busy_timeout=1500; PRAGMA foreign_keys=ON; BEGIN IMMEDIATE;");
-    const format = db.prepare("PRAGMA application_id").get()!.application_id;
-    if (format !== APPLICATION_ID) {
-      if (format || db.prepare("SELECT 1 FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' LIMIT 1").get()) {
-        throw new Error("Use an ordinary Pi Projects registry; leave unrelated databases intact.");
-      }
-      db.exec(`PRAGMA application_id=${APPLICATION_ID};`);
-    }
-    db.exec("COMMIT;");
-    chmodSync(file, 0o600);
-    // On first open, upgrading to WAL can lose a race before busy_timeout
-    // applies. Retry the upgrade briefly when Pi and the board start together.
-    const deadline = Date.now() + 1500;
-    const pause = new Int32Array(new SharedArrayBuffer(4));
-    for (;;) {
-      try { db.exec("PRAGMA journal_mode=WAL;"); break; }
-      catch (err) {
-        if (((err as { errcode: number }).errcode & 255) !== 5 || Date.now() >= deadline) throw err;
-        Atomics.wait(pause, 0, 0, 25);
-      }
-    }
-    db.exec(`
+function configure(db: DatabaseSync) {
+  db.exec("PRAGMA busy_timeout=1500; PRAGMA foreign_keys=ON; PRAGMA trusted_schema=OFF;");
+}
+const appId = (db: DatabaseSync) => db.prepare("PRAGMA application_id").get()!.application_id;
+function verifyFormat(db: DatabaseSync) {
+  const format = appId(db);
+  if (format === PRD1) throw new Error(needsUpgrade);
+  if (format !== APPLICATION_ID || db.prepare("PRAGMA user_version").get()!.user_version !== FORMAT) {
+    throw new Error("This is not a supported ordinary Projects registry. Leave unrelated databases intact.");
+  }
+}
+const newSchema = `
     CREATE TABLE IF NOT EXISTS projects (name TEXT PRIMARY KEY, coordinator TEXT UNIQUE NOT NULL);
     CREATE TABLE IF NOT EXISTS archived_projects (
       project TEXT PRIMARY KEY REFERENCES projects(name), archived_at INTEGER NOT NULL
@@ -100,7 +88,78 @@ export function openRegistry({ file = defaultFile(), now = Date.now, alive = liv
     );
     ${handoffSchema}
     ${workSchema}
-    `);
+    ${recordsSchema}
+    PRAGMA user_version=${FORMAT};
+    PRAGMA application_id=${APPLICATION_ID};
+`;
+
+/** The operator must stop all old sessions before invoking this. A SQLite
+ * writer lock cannot evict an old writer that already has the DB open. */
+export function upgradeRegistry(backup: string, { file = defaultFile(), alive = livePid } = {}) {
+  file = resolve(file);
+  if (!existsSync(file) || existsSync(managedLedger(dirname(file)))) throw new Error("Select an existing ordinary PRD1 registry to upgrade.");
+  const db = new DatabaseSync(file);
+  function offline() {
+    if (appId(db) !== PRD1) throw new Error("Only a recognized PRD1 Projects registry can be upgraded.");
+    if (db.prepare("SELECT pid FROM chats WHERE owner IS NOT NULL AND pid IS NOT NULL").all()
+      .some(({ pid }) => typeof pid === "number" && pid > 0 && alive(pid))) {
+      throw new Error("Close attached Pi sessions and old sidecars before upgrading.");
+    }
+  }
+  try {
+    configure(db);
+    offline();
+    // VACUUM INTO backs up committed data, including data still in the WAL.
+    // Reserve a new owner-only file; never replace an earlier backup.
+    const fd = openSync(backup, "wx", 0o600);
+    try {
+      db.prepare("VACUUM INTO ?").run(backup);
+      fsyncSync(fd);
+    } finally { closeSync(fd); }
+    db.exec("BEGIN IMMEDIATE;");
+    try {
+      offline();
+      db.exec(`${handoffSchema}\n${workSchema}\n${recordsSchema}`);
+      importWork(((sql: string) => db.prepare(sql)) as Statement);
+      db.exec(`PRAGMA user_version=${FORMAT}; PRAGMA application_id=${APPLICATION_ID}; COMMIT;`);
+    } catch (err) { db.exec("ROLLBACK;"); throw err; }
+  } finally { db.close(); }
+}
+
+type OpenOptions = { file?: string; now?: () => number; alive?: (pid: number) => boolean };
+export function readRegistry({ file = defaultFile(), ...options }: OpenOptions = {}): Registry | undefined {
+  return existsSync(file) ? openRegistry({ ...options, file, readOnly: true }) : undefined;
+}
+
+export function openRegistry({ file = defaultFile(), now = Date.now, alive = livePid, readOnly = false, existing = false }:
+  OpenOptions & { readOnly?: boolean; existing?: boolean } = {}) {
+  file = resolve(file);
+  if (existsSync(managedLedger(dirname(file)))) throw new Error("Use pi-projects status --store for managed assignments. Ordinary Projects cannot attach to this store.");
+  if (existing && !existsSync(file)) throw new Error("No Projects registry exists.");
+  if (!readOnly && !existing) mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+  const db = new DatabaseSync(file, { readOnly });
+  try {
+    configure(db);
+    if (readOnly || existing) verifyFormat(db);
+    else {
+      db.exec("BEGIN IMMEDIATE;");
+      if (appId(db) === 0 && !db.prepare("SELECT 1 FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' LIMIT 1").get()) {
+        chmodSync(file, 0o600);
+        db.exec(newSchema);
+      }
+      verifyFormat(db);
+      db.exec("COMMIT;");
+      // First-open races can report SQLITE_BUSY before busy_timeout applies.
+      const deadline = Date.now() + 1500;
+      const pause = new Int32Array(new SharedArrayBuffer(4));
+      for (;;) {
+        try { db.exec("PRAGMA journal_mode=WAL;"); break; }
+        catch (err) {
+          if (((err as { errcode: number }).errcode & 255) !== 5 || Date.now() >= deadline) throw err;
+          Atomics.wait(pause, 0, 0, 25);
+        }
+      }
+    }
   } catch (err) { db.close(); throw err; }
   const statement = ((sql: string) => db.prepare(sql)) as Statement;
   // The previous worker registry may still be on disk. Old worker rows
@@ -155,6 +214,7 @@ export function openRegistry({ file = defaultFile(), now = Date.now, alive = liv
     project,
     handoffs: createHandoffs({ statement, tx, row, project, now }),
     get(id: string) { const r = row(id); return r ? view(r) : undefined; },
+    owns(id: string, owner: string) { const r = row(id); return Boolean(r?.owner === owner && r.pid && alive(r.pid)); },
     list: (name?: string | null) => (name
       ? statement<ChatRow>(`${selectChats} WHERE project = ?`).all(name)
       : statement<ChatRow>(selectChats).all()
@@ -212,19 +272,24 @@ export function openRegistry({ file = defaultFile(), now = Date.now, alive = liv
           activity=CASE WHEN ? IS NOT NULL AND activity='interrupted' THEN 'idle' ELSE activity END
           WHERE id=? AND owner=?`).run(state, receipt, text, now(), state, id, owner);
         if (!saved.changes) return;
+        if (chat.task && chat.project && (text || chat.report)) {
+          work.recordReport(id, chat.task, chat.project, state ?? "resolved", text ?? "Cleared the report.", receipt ?? chat.report_id);
+        }
         return receipt;
       });
     },
-    seen(id: string, updated: number, reportId: string | null) {
+    seen(id: string, updated: number, reportId: string | null, expectedProject?: string) {
       // Check the effective state (including native prompts) under the same
       // write lock. `updated` is a logical timestamp, not just wall time:
       // distinct turns and prompts can change a chat in the same clock tick.
       return tx(() => {
         const current = row(id);
-        if (!current || current.updated !== updated || current.report_id !== reportId ||
-          view(current).state !== "ready" || !["idle", "ready"].includes(current.activity)) return false;
-        return statement("UPDATE chats SET report=NULL, activity='idle', updated=MAX(updated+1, ?) WHERE id=?")
-          .run(now(), id).changes === 1;
+        if (!current || (expectedProject && (current.project !== expectedProject || project(expectedProject)?.archivedAt !== null)) ||
+          current.updated !== updated || current.report_id !== reportId ||
+          (current.report !== "done" && view(current).state !== "ready") ||
+          !["idle", "ready", "done"].includes(current.activity) || (current.report === "done" && view(current).state !== "done")) return false;
+        return statement("UPDATE chats SET report=NULL, activity=?, updated=MAX(updated+1, ?) WHERE id=?")
+          .run(current.report === "done" ? "done" : "idle", now(), id).changes === 1;
       });
     },
     createProject(name: string, chat: { id: string; cwd: string; path: string; title: string }) {

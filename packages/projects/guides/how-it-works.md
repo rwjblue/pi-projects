@@ -2,16 +2,17 @@
 
 ## Ordinary project chats
 
-Pi owns saved chats. Projects brings their tasks, reports, library notes,
-and addressed handoffs together in a local registry. The Pi board, Rex
-sidebar, and web dashboard read the same records. They don't start any model
-calls or grant authority to run workers. In Rex, projects have their own
-named session; Rex owns pane placement and focus, not membership or history.
+Pi owns saved chats. Projects brings task cards, immutable Library file
+revisions, chat reports, and addressed handoffs together in a local registry.
+The three views and single-shot CLI inspect existing records, without
+claiming sessions or starting models. Rex owns pane placement and focus,
+not membership, history, or worker authority.
 
-The coordinator is a saved Pi chat that can maintain the project's tasks and
-draft library notes. Tasks outlive individual chats and need verification
-before they can be closed. **Ready to read** is chat activity; marking a
-report seen does not erase it or mark a task done.
+The attached coordinator maintains the project's tasks and publishes
+requested Library files. Tasks outlive individual chats. To close one,
+supply verification and resolve its linked ordinary chat work. Reporting
+or marking a result read changes attention, not the task lane. Accepting
+an exact plan revision is a user decision, separate from saving a file.
 [Handoffs](handoffs.md) can come from other projects or standalone chats.
 They reach the recipient on its next human turn, not by waking it.
 
