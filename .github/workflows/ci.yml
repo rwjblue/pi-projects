@@ -44,4 +44,11 @@ jobs:
       - run: node packages/projects/test/coordinator-resume-smoke.mjs "$PI_CLI"
       - if: runner.os != 'Windows'
         run: bash scripts/check-link.sh
-      - run: npm run test:package -- "$PI_CLI"
+      - name: Test packed install and export checked tarballs
+        run: |
+          npm run test:package -- "$PI_CLI"
+          version="$(node -p 'require("./packages/projects/package.json").version')"
+          test -s "dist/rwjblue-pi-projects-$version.tgz"
+          test -s "dist/rwjblue-pi-projects-worker-$version.tgz"
+        env:
+          PI_PROJECTS_PACK_OUTPUT: dist

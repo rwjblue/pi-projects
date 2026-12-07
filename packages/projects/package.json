@@ -1,7 +1,7 @@
 {
   "name": "@rwjblue/pi-projects",
   "description": "A local project inbox for Pi coding-agent sessions",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "private": true,
   "type": "module",
   "license": "MIT",
@@ -52,7 +52,7 @@
     ]
   },
   "dependencies": {
-    "@rwjblue/pi-projects-worker": "0.3.0"
+    "@rwjblue/pi-projects-worker": "0.3.1"
   },
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": ">=1.7.0",
