@@ -1,60 +1,82 @@
 # Pi Projects
 
-A local board for Pi tasks, decisions, and handoffs. Start a separate
-[verified launch](packages/projects/guides/workers.md) to delegate execution
-and verification. The worker host and Pi extension release in lockstep.
+**Build and track software with Pi.**
 
-- [Pi Projects extension and user guide](packages/projects/README.md)
-- [Worker runtime](packages/projects-worker/)
-- [Changelog](packages/projects/CHANGELOG.md)
-- [Release checklist](RELEASE.md)
+Give Pi a goal, turn it into a plan and tasks, and keep the decisions and
+test results with the work—not buried in a chat. Pi Projects gives a feature,
+migration, or release its own local workspace, even when it takes more than
+one conversation to finish.
 
-## Develop
+[Install and try it](#install-and-try-it) · [See the workflow](#from-a-goal-to-tested-code)
 
-Install [mise](https://mise.jdx.dev/getting-started.html), then run from the
-repo root with the pinned Node.js and its bundled npm:
+## From a goal to tested code
 
-```sh
-mise install --locked
-mise exec -- npm ci --ignore-scripts
-mise exec -- npm test
-mise exec -- npm run typecheck
-```
+![Pi Projects task board for a CSV export feature, with separate cards for implementation and tests](.github/media/projects/csv-export-tasks.webp)
 
-Node runs checkout TypeScript directly, for example
-`mise exec -- node packages/projects/board.ts --json`. No development build
-is needed.
+[**Watch the 16-second walkthrough (GIF)**](.github/media/projects/csv-export-flow.gif)
+captured in Pi with a scripted model and a sample checkout. The verification
+comes from a real `node --test` run.
 
-npm links the local worker workspace to Projects. After `npm ci`, link the
-board into another npm project with `npm link /path/to/pi-projects/packages/projects`.
-Keep the symlink: copying the raw package into `node_modules` is not the same
-as linking it. TypeScript consumers of raw source links can enable
-`allowImportingTsExtensions` in their no-emit config. Published installs use
-JavaScript and declarations without special Node or TypeScript flags.
+1. **Start with what you want to build.** Ask Pi to plan a CSV export for
+   search results. It can save the plan and create implementation and test cards.
+2. **Review the plan before building.** Read and accept the exact revision in
+   the Library. When you're ready, ask Pi to implement it and run the tests.
+3. **Track how you know it's done.** Pi builds the export, runs the tests,
+   and records `node --test: 3 passed, 0 failed` on the Done cards in the demo.
+   That evidence and the task history stay on the board after the chat closes.
 
-Try the extension in a separate Pi profile and use a separate
-`PI_PROJECTS_DIR` for its registry. Do not use your live profile or databases
-for tests.
+[Follow the CSV export walkthrough](packages/projects/guides/board.md#build-a-feature)
 
-To test the actual npm artifacts, install the Pi CLI separately from the
-workspace. Pass its CLI JS file to the package smoke:
+## Install and try it
+
+Requires [Pi](https://pi.dev/) 1.7+ and Node.js 22.19+. The board works on
+macOS, Linux, and Windows; you don't need Rex or Leaf.
 
 ```sh
-mise exec -- npm install --prefix .pi-cli --ignore-scripts --no-package-lock @earendil-works/pi-coding-agent@1.8.0
-mise exec -- npm run test:package -- .pi-cli/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js
+pi install npm:@rwjblue/pi-projects
 ```
 
-The smoke stages both workspaces as JavaScript with declarations, serves
-their tarballs on a loopback npm registry, and installs only Projects in a
-fresh profile. To stage tarballs without installing them, use
-`mise exec -- npm run pack:release -- dist`. The smoke checks ordinary
-project creation, handoffs, coordinator resume, and refusal of retired
-worker routes. On macOS and Linux it also runs both verified presets against
-two loopback model endpoints. Pass the absolute path to Rex as a second
-argument to exercise both presets in disposable Rex panes, refuse a used
-launch, and drive the ordinary Projects screen and publication against a
-loopback fixture. Pass the absolute path to Leaf as a third argument to
-check real Markdown and static HTML in the reader; without it the Rex
-fixture checks the Pi fallback. CI also checks Pi 1.7 on Node 22.19 using
-`mise -E node22`, and ordinary Projects on Windows, where the worker host
-is unavailable.
+Start Pi in the checkout you want to work in. Run these in Pi, one at a time:
+
+```text
+/projects new csv-export
+/projects task Build CSV export
+/projects
+```
+
+Press **Enter** on the card to see its details. These steps don't need a
+model prompt or start any workers. Already have a saved chat you want to use?
+Run `/projects create csv-export` there **instead of** `/projects new csv-export`.
+
+[Try with a disposable profile](packages/projects/README.md#try-without-changing-your-setup)
+· [Upgrade an older board](packages/projects/guides/storage.md#upgrade-an-existing-registry)
+
+## Pick up where you left off
+
+Open `/projects` to find out what's blocked, see which chats have results,
+and reopen the plan you agreed to. You don't need to reread every transcript.
+In ordinary Pi, **Workers** is the attention list for project chats and task
+blockers, not a launcher.
+
+[**Watch the 13-second blocker walkthrough (GIF)**](.github/media/projects/terminal-flow.gif):
+read the [rollout question](.github/media/projects/terminal-workers.webp),
+follow it to the [blocked task](.github/media/projects/terminal-tasks.webp),
+and find the [accepted checklist](.github/media/projects/terminal-library.webp).
+
+## What do you want to do?
+
+| I want to… | Start here |
+| --- | --- |
+| Pick up an existing chat, link it to a card, or save a plan | [Use the board](packages/projects/guides/board.md) |
+| Ask another project a question without interrupting its chat | [Send a handoff](packages/projects/guides/handoffs.md) |
+| Open projects in their own Rex session or read a Library file in Leaf | [Use Rex and Leaf](packages/projects/guides/rex.md) |
+| Delegate implementation or verification | [Run a separate worker assignment](packages/projects/guides/workers.md) (macOS/Linux) |
+| Back up, upgrade, or uninstall without losing my records | [Storage and recovery](packages/projects/guides/storage.md) |
+
+Projects stores the board locally. Pi keeps the chat transcripts separately.
+There's no hosted dashboard or synchronization. Worker assignments have their
+own store and don't automatically update the project's tasks or Library.
+See [how the two workflows differ](packages/projects/guides/how-it-works.md).
+
+[Changelog](packages/projects/CHANGELOG.md) ·
+[Contributing](CONTRIBUTING.md) · [Releasing](RELEASE.md)

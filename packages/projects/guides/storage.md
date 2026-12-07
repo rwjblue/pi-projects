@@ -32,6 +32,11 @@ will not create a replacement.
 
 ## Upgrade an existing registry
 
+This procedure is for ordinary boards in the old **PRD1** format. New
+boards use **PRD2** and don't need this upgrade. If the board tells you an
+offline upgrade is required, follow these steps instead of opening it in
+another process.
+
 1. **Stop every old Pi process and Projects sidecar that uses this board**,
    including standalone terminal watchers and browser dashboards. Stop and
    reconcile any old worker host using it. The format marker only blocks new
@@ -56,6 +61,16 @@ will not create a replacement.
    roll back, stop all writers again, restore the coordinated backup and
    reconcile any IDs or effects exposed since it before writing again. Old
    versions refuse to open PRD2.
+
+If `pi-projects` isn't on your PATH, use `npm exec --package @rwjblue/pi-projects -- pi-projects`
+in place of `pi-projects` for the published package.
+
+### Replaced commands
+
+Use `/projects` in Pi in place of the old sidebar, `--watch`, or `--web`.
+The old singular `/project` spelling is a deprecated alias. Use
+`/projects library` for saved files. `pi-projects --json` and single-shot
+terminal inspection are still available.
 
 ## Verified launch stores
 

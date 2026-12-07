@@ -1,81 +1,100 @@
 # Pi Projects
 
-Track outcomes, save decisions, and see which chats need you without leaving
-Pi's terminal. For execution and verification by workers, start a separate
-[verified launch](guides/workers.md).
+**Build and track software with Pi.**
 
-## Install or upgrade
+Give Pi a goal, turn it into a plan and tasks, and keep the decisions and
+test results with the work—not buried in a chat. A local `/projects` board
+keeps a feature, migration, or release together across conversations.
 
-Requires [Pi](https://pi.dev/) 1.7 or later and Node.js 22.19 or later.
+## Install
+
+Requires [Pi](https://pi.dev/) 1.7+ and Node.js 22.19+. The board works on
+macOS, Linux, and Windows without Rex or Leaf.
 
 ```sh
 pi install npm:@rwjblue/pi-projects
 ```
 
-Remove an older local-path install first to avoid loading Projects twice.
-Installing Projects also installs the matching worker runtime. Existing
-ordinary registries require an [offline upgrade](guides/storage.md#upgrade-an-existing-registry).
-Opening a board or resuming an ordinary chat does not start any workers.
+Install only Projects: the matching worker runtime comes with it. If you're
+replacing a local-path install, remove that package entry first so Pi
+doesn't load Projects twice. If your board uses the older PRD1 format,
+follow the [offline upgrade instructions](https://github.com/rwjblue/pi-projects/blob/main/packages/projects/guides/storage.md#upgrade-an-existing-registry)
+before opening it with the new version.
 
-## One screen: Tasks, Library, Workers
+## Create your first project
 
-Run `/projects` from any Pi chat, including an empty terminal. It opens
-**Tasks** in the attached coordinator and **Workers · All active projects**
-everywhere else. `/projects open release` opens the named project. Use
-**s** for the searchable project picker, including archived projects;
-**b** jumps to active blockers without losing your place.
+Start Pi in the checkout you want to work in, with session saving enabled.
+Run these commands in Pi, one at a time:
 
-| View | What to do |
-| --- | --- |
-| **1 Tasks** | Left/Right to change lanes. **Enter** reads a card and its work history. **n** creates a task in the coordinator. Use **Actions → Move** or Shift+Left/Right to change lanes; Shift+Up/Down changes priority within a lane. Moving a card never dispatches work. Blocked needs a reason and unblock action; Done needs verification and settled linked work. |
-| **2 Library** | Highlight a file to preview at wide widths. **Enter** reads Markdown/text or toggles a folder. On a saved `.html` file it's labeled **View HTML in Leaf**. **o** opens the saved revision in Leaf, with a Pi reader fallback. |
-| **3 Workers** | Blockers and running work stay at the top. **Enter** inspects the selected record; it never opens or wakes a chat. **o** resumes a saved chat or focuses its Rex tab when it can be opened here. Use **Actions → Mark result read** to clear a finished turn or report. **Inspect a managed store** in Actions views a verified launch separately. |
+```text
+/projects new csv-export
+/projects task Build CSV export
+/projects
+```
 
-**/** finds records (including folded matches), then **Enter** keeps the
-filter. **l** opens Links in details or the reader. **m** shows Actions,
-**?** shows keys, and **Esc** goes back or closes the screen. At wide widths
-**Tab** moves focus between the list and preview. Pi's remaps take precedence;
-Actions supplies alternatives when a shortcut is taken.
+The first command opens a fresh saved chat called the **coordinator**. It
+owns the project's task list and Library. The second adds a Planned card.
+Press **Enter** on the card to read it. No model prompt or worker is needed.
 
-## Create and maintain a project
+Already working in a saved chat? Use `/projects create csv-export` there
+instead of `/projects new csv-export` to make that chat the coordinator.
 
-1. Run `/projects new release` to start with a fresh coordinator, or
-   `/projects create release` to make the current saved chat its coordinator.
-   In Rex the coordinator gets the first tab of the named project session;
-   outside Rex, Pi opens its transcript. Neither action grants worker authority.
-2. Use `/projects join release` from another saved chat. You can link the
-   ordinary chat to a task in that task's Actions. Questions and reports
-   badge linked work without moving the task lane. `/projects inbox` opens
-   your addressed handoffs.
-3. Ask the coordinator for a plan, status, or report. It saves the requested
-   output to the Library by default and returns the exact revision reference.
-   Plan drafts are not accepted just because they were saved. Use
-   **Actions → Accept this revision** to review the exact file and optional
-   replacement. Earlier revisions remain readable.
-4. Quit the other project chats, then `/projects close` in the coordinator.
-   This archives the project and quits the chat. Browse it with
-   `/projects --archived` or restore it with `/projects reopen release`.
+## Go from a goal to tested code
 
-`/projects coordinator release` explicitly resumes or focuses the saved
-coordinator. The launcher may be untracked. `/project` is a deprecated alias
-for the grace release. `/project library` now opens the terminal Library;
-`split`, `--watch`, and `--web` have been retired. `pi-projects --json` and
-single-shot terminal inspection remain available.
+With a model configured in Pi, ask the coordinator to plan a CSV export
+for search results, track implementation and tests, and save the draft
+before changing code. Review and accept the exact draft revision in
+Library, then ask Pi to build it, run the tests, and record what passed
+on the task cards.
 
-## Inspect a verified assignment
+[Watch the feature walkthrough](https://github.com/rwjblue/pi-projects#from-a-goal-to-tested-code)
+or [follow it in your own checkout](https://github.com/rwjblue/pi-projects/blob/main/packages/projects/guides/board.md#build-a-feature).
 
-Run `pi-projects launch --help` on macOS or Linux. If `pi-projects` isn't on
-your PATH, use `npm exec --package @rwjblue/pi-projects -- pi-projects launch --help`
-for the published package. **Local tools grants unsandboxed Bash as your account**;
-choose Inspect for read-only native tooling.
+## See which chat needs you
 
-Open `/projects workers --store /absolute/path` in ordinary Pi to see that
-assignment's saved briefs, access, blockers, and reports. It doesn't start the
-host, acknowledge a handback, attach to a worker conversation, or link ordinary
-Library revisions into the launch. Use the [launch controls](guides/workers.md)
-for live status, answers, steering, and cleanup.
+Use Pi's `/resume` to switch to another saved chat (a blank chat without a
+saved transcript won't join). Run `/projects join csv-export`, then
+`/projects needs Should the export include hidden columns?` Open `/projects`.
+The question appears under **Blocked** in the **Workers** tab. Press
+**Enter** to read it. From a different chat, **o** can resume the saved
+transcript or focus its Rex tab.
 
-- [Use Pi Projects in Rex](guides/rex.md)
-- [How Pi Projects works](guides/how-it-works.md)
-- [Send a handoff to another project](guides/handoffs.md)
-- [Storage, upgrade, and recovery](guides/storage.md)
+Close the board and run `/projects coordinator csv-export` to get back
+to the project's main chat. If it's already open in another ordinary
+terminal, switch to that terminal instead.
+
+The ordinary Workers tab shows project chats and task blockers, not every
+Pi session on your machine. Joining a project doesn't switch the chat's
+checkout. Opening the board doesn't prompt anyone or start a worker.
+
+## Try without changing your setup
+
+In a macOS or Linux terminal, use a temporary Pi profile and board.
+This downloads the package. The project and card commands above need no
+credentials, so you can ignore Pi's “No models available” warning. Copy the
+printed path if you want to remove the trial directory after quitting Pi.
+
+```sh
+(
+  trial=$(mktemp -d) || exit 1
+  cd "$trial" || exit 1
+  printf 'Trial files: %s\n' "$trial"
+  export PI_CODING_AGENT_DIR="$trial/pi" PI_PROJECTS_DIR="$trial/projects"
+  export PI_CODING_AGENT_SESSION_DIR="$trial/sessions"
+  unset REX_BLOCK REX_SERVER PI_PROJECTS_LAUNCH
+  pi install npm:@rwjblue/pi-projects && pi --offline
+)
+```
+
+On Windows, set `PI_CODING_AGENT_DIR`, `PI_CODING_AGENT_SESSION_DIR`, and
+`PI_PROJECTS_DIR` to separate fresh absolute paths under your temp directory
+before installing and starting Pi.
+
+## Where to go next
+
+- [Pick up where you left off: see the blocker walkthrough](https://github.com/rwjblue/pi-projects#pick-up-where-you-left-off).
+- [Use Tasks, Library, and Workers](https://github.com/rwjblue/pi-projects/blob/main/packages/projects/guides/board.md).
+- [Send a handoff to another project](https://github.com/rwjblue/pi-projects/blob/main/packages/projects/guides/handoffs.md).
+- [Use Rex and Leaf](https://github.com/rwjblue/pi-projects/blob/main/packages/projects/guides/rex.md).
+- [Delegate execution with a separate worker assignment](https://github.com/rwjblue/pi-projects/blob/main/packages/projects/guides/workers.md) (macOS/Linux).
+- [Back up, upgrade, or recover your board](https://github.com/rwjblue/pi-projects/blob/main/packages/projects/guides/storage.md).
