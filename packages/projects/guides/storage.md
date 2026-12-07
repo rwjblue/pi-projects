@@ -1,80 +1,56 @@
 # Storage and recovery
 
-Projects has no hosted service or synchronization. Pi stores native transcripts
-separately; the Durable host keeps each worker’s SQLite history next to the
-board. The browser dashboard only serves the board from the local host.
+Projects has no hosted service or synchronization. There are two kinds of
+local records, and they are not inputs to one another.
 
-| System | Default registry |
+## Ordinary project registry
+
+| System | Default path |
 | --- | --- |
 | macOS and Linux | `${XDG_STATE_HOME:-$HOME/.local/state}/pi-projects-durable/durable-board.sqlite` |
-| Windows (native chats only) | `%LOCALAPPDATA%\pi-projects-durable\durable-board.sqlite` |
+| Windows | `%LOCALAPPDATA%\pi-projects-durable\durable-board.sqlite` |
 
-Set `PI_PROJECTS_DIR` to an **absolute, private local directory** to use a
-separate board. Use the same directory for every Pi process, dashboard and
-worker host for that board. The registry stores tasks, library entries, chat
-links, Rex home IDs, approved intents, receipts, reports, worker inbox events
-and handoffs. Do not share live SQLite files across hosts or use a synced
-folder. The empty `coordinator-inbox.changed` file is a local wake hint, not
-part of the database; you do not need to back it up.
+Set `PI_PROJECTS_DIR` to an absolute, private local directory to select a
+different board. Use the same directory for all its Pi processes and
+dashboards. The registry holds project and chat links, task records, reports,
+library notes, Rex home IDs, and handoffs. It stores paths to Pi transcripts,
+not the transcripts themselves.
 
-Projects refuses registries in a legacy or unrelated SQLite format rather
-than converting them. Leave a rejected file intact and use a supported
-Durable registry or a separate empty directory.
+Stop Pi and the dashboard before backing up this database and any SQLite
+sidecars. Back up the linked Pi transcripts separately. Keep your copies
+private; don't use a shared or synced folder for the live files. Restore
+transcripts to their saved paths and use the same registry when reopening a
+project. If a transcript is missing, Projects won't create a replacement.
 
-## Back up and restore
+- **Resume:** Run `pi '/project coordinator release'` or the same
+  `/project coordinator release` command in Pi. In Rex it focuses or restores
+  the saved coordinator; outside Rex it switches to the transcript unless it
+  is already attached.
+- **Archive:** `/project close` keeps work records and histories. View
+  `/projects --archived` or run `/project reopen release`.
+- **Chat missing:** Confirm that it was started with saving enabled and
+  that Pi loaded Projects with the intended registry.
 
-Stop the worker host, dashboard, and Pi processes using the board before
-copying it. Back up `durable-board.sqlite`, the per-worker `<worker-id>.sqlite`
-files, and any accompanying SQLite sidecars together. Back up the linked
-native Pi transcripts separately; the board stores paths, not transcript
-contents. Keep these copies private.
+Supported ordinary records are retained when upgrading. Previous worker
+rows, old intents, and associated databases stay on disk but are not
+executed or included in the ordinary board. Projects refuses unrelated
+SQLite formats. Leave a rejected file intact and select a fresh directory.
 
-To restore, keep those processes stopped and restore the matching database
-files into an empty private local directory. Restore native transcripts to
-their saved paths, then start the host, dashboard, and Pi with
-`PI_PROJECTS_DIR` set to the restored directory. Inspect interrupted workers
-before recovering them; restoring a backup does not undo external effects.
+## Verified launch stores
 
-## Read the board from a terminal
+Each `pi-projects launch --store DIR` creates its own private directory
+with an authority ledger, per-worker SQLite files, and a local host socket.
+`PI_PROJECTS_DIR` does not select a launch. The ordinary board cannot read
+a launch store; use `pi-projects status --store DIR` instead. The
+coordinator's conversation is in memory and is not saved to Pi's history.
 
-```sh
-npm exec --package @rwjblue/pi-projects -- pi-projects --watch --project=release
-npm exec --package @rwjblue/pi-projects -- pi-projects --json
-```
-
-For a live browser view, see [the dashboard guide](dashboard.md).
-
-## If a session closes or fails
-
-- **Coordinator closed:** Durable workers can continue as long as their host
-  runs. From an interactive shell, run `pi '/project coordinator release'`,
-  or use `/project coordinator release` in Pi. Use the same board as before.
-  In Rex this restores the named session if needed; outside Rex it switches to
-  the saved chat. If it is already open, go to the existing terminal.
-- **Project archived:** `/project close` leaves the records, Rex home reference
-  and histories intact. Use `/projects --archived` to browse or `/project reopen
-  <slug>` to reactivate the project.
-- **Native transcript missing:** Restore it from backup. Native resume does
-  not make a replacement chat. `/project new <slug>` saves an empty coordinator
-  immediately even though Pi normally waits until its first conversation.
-- **Worker interrupted:** Open the worker to start the host if needed. Inspect
-  the conversation before explicitly recovering. An uncertain effect is never
-  automatically repeated. See [worker recovery](workers.md).
-- **Chat missing:** Confirm that it was not started with `--no-session` and
-  that the new Pi process loaded Projects with the intended registry.
-
-## Verify recovery and worker handback
-
-In a test project, dispatch a worker and close the coordinator without
-archiving. Confirm its handback and task link appear on the board. Reopen the
-coordinator and check that it brings in the pending result when ready.
-Nothing automatically opened it while it was closed. **Enter** on the worker opens the
-same saved conversation without resending a brief or repeating an effect.
-
-See [the test commands](workers.md#test) for disposable provider, Rex and
-crash tests.
+Treat a backup of a launch as an archive, not a runnable session. After
+host loss, use [cleanup and reconciliation](workers.md#close-or-recover)
+on the local store. Old authority is never implicitly restored, and
+restoring files cannot undo a tool effect or model send.
 
 ## Uninstall
 
-Stop the worker host and run `pi remove npm:@rwjblue/pi-projects`.
-This leaves the local registry, worker databases and Pi transcripts in place.
+Revoke and reconcile any active launch, then shut down its host. Run
+`pi remove npm:@rwjblue/pi-projects`. Uninstalling leaves local registry,
+worker, and Pi transcript files in place.

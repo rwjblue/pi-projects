@@ -13,40 +13,22 @@ printf '%s\n' '{"private":true}' > package.json
 npm link --ignore-scripts --no-save --no-audit --no-fund "$root/packages/projects"
 test "$(npm exec --offline -- pi-projects --json)" = '[]'
 
+npm exec --offline -- pi-projects launch --help | grep -q 'Usage: pi-projects launch'
+
 EXPECTED_ROOT="$root" node --input-type=module <<'NODE'
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { readFileSync, realpathSync } from "node:fs";
+import { realpathSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
-import { pathToFileURL } from "node:url";
 
 const root = realpathSync(process.env.EXPECTED_ROOT);
 const manifest = realpathSync("node_modules/@rwjblue/pi-projects/package.json");
 assert.equal(manifest, join(root, "packages/projects/package.json"));
 const fromProjects = createRequire(manifest);
 const worker = join(root, "packages/projects-worker");
-for (const entry of ["registry", "host", "client", "installation"]) {
-  assert.equal(fromProjects.resolve(`@rwjblue/pi-projects-worker/${entry}`), join(worker, `${entry}.ts`));
+for (const [entry, file] of Object.entries({ registry: "registry", host: "managed-host", launch: "managed-cli" })) {
+  assert.equal(fromProjects.resolve(`@rwjblue/pi-projects-worker/${entry}`), join(worker, `${file}.ts`));
 }
-const load = name => import(pathToFileURL(fromProjects.resolve(`@rwjblue/pi-projects-worker/${name}`)));
-const { defaultFile, openRegistry } = await load("registry");
-const { clientEntry, ensureWorkerHost, pingWorkerHost } = await load("installation");
-const file = defaultFile();
-openRegistry({ file }).close();
-assert.equal(clientEntry, join(worker, "client.ts"));
-assert.equal(await pingWorkerHost(file), undefined);
-const host = await ensureWorkerHost(file, process.env.PI_CODING_AGENT_DIR);
-try {
-  assert.equal(host.ready, true);
-  assert.equal((await pingWorkerHost(file)).pid, host.pid);
-  // A linked child runs native TS and gets as far as the normal terminal guard.
-  assert.throws(() => execFileSync(process.execPath, [clientEntry, file], { stdio: "pipe" }),
-    error => /Usage in a terminal/.test(error.stderr.toString()));
-} finally {
-  process.kill(host.pid, "SIGTERM");
-  for (let attempt = 0; attempt < 50 && await pingWorkerHost(file).catch(() => undefined); attempt++) await delay(40);
-  assert.equal(await pingWorkerHost(file), undefined, "The disposable worker host should stop.");
-}
+assert.throws(() => fromProjects.resolve("@rwjblue/pi-projects-worker/client"), { code: "ERR_PACKAGE_PATH_NOT_EXPORTED" });
 NODE
+node "$root/packages/projects/test/managed-launch-smoke.mjs" "$PWD/node_modules/@rwjblue/pi-projects"

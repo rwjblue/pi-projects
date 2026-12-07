@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createRequire } from "node:module";
+import { DatabaseSync } from "node:sqlite";
 import { withRpc } from "./rpc-fixture.mjs";
 import { checkDashboardAssets, withDashboardCLI } from "./dashboard-fixture.mjs";
 
@@ -26,6 +27,7 @@ const prompt = (message, ...args) => withRpc(cli, args, { cwd: scratch, env }, a
   assert.equal(response.disposition, "handled");
   const errors = events.filter((event) => event.method === "notify" && event.notifyType === "error");
   assert.equal(errors.length, 0, errors.map((event) => event.message).join("\n"));
+  return events.filter(event => event.method === "notify").map(event => event.message).join("\n");
 });
 
 function run(script, args, input) {
@@ -37,7 +39,7 @@ function run(script, args, input) {
 
 try {
   if (!installedAgent) run(cli, ["install", source]);
-  // Rex-launched workers name the extension explicitly even when the package is installed.
+  // Rex opens saved chats with the explicit extension even when the package is installed.
   for (const extra of [[], ["--extension", join(source, extension)]]) {
     const output = run(cli, ["--no-session", ...rpc, ...extra], getCommands);
     const names = output.split(/\r?\n/).filter((line) => line.startsWith("{")).map(JSON.parse)
@@ -77,7 +79,7 @@ try {
     { type: "session", version: 3, id, timestamp, cwd: projectDir },
     { type: "session_info", id: "1234abcd", parentId: null, timestamp, name: "Portable chat" },
   ].map((entry) => JSON.stringify(entry)).join("\n") + "\n");
-  await prompt("/project create release", "--session", transcript);
+  assert.match(await prompt("/project create release", "--session", transcript), /Ordinary project saved.*pi-projects launch/);
   const rows = JSON.parse(board("--json", "--project=release"));
   assert.equal(rows.length, 1, "A project-scoped board excludes other chats.");
   assert.equal(rows[0].id, id, "The original chat was loaded, not forked.");
@@ -89,6 +91,24 @@ try {
   assert.equal(rows[0].attached, false);
   assert.equal(realpathSync(rows[0].cwd), realpathSync(projectDir));
   assert.equal(realpathSync(rows[0].path), realpathSync(transcript));
+  const dbPath = join(env.PI_PROJECTS_DIR, "durable-board.sqlite");
+  const oldId = randomUUID();
+  const legacy = new DatabaseSync(dbPath);
+  try {
+    legacy.prepare(`INSERT INTO chats (id,title,cwd,project,parent,mode,request,note,updated)
+      VALUES (?, 'Retired', ?, 'release', ?, 'read-only', 'old-grant', 'OLD REPORT', 1)`).run(oldId, scratch, id);
+  } finally { legacy.close(); }
+  await withRpc(cli, ["--session", transcript], { cwd: scratch, env }, async ({ send, events }) => {
+    for (const action of ["worker Retired", `continue ${oldId}`, "park", "deliver something"]) {
+      events.length = 0;
+      assert.equal((await send({ type: "prompt", message: `/project ${action}` })).disposition, "handled");
+      assert.ok(events.some(event => event.method === "notify" && event.notifyType === "error" && /pi-projects launch/.test(event.message)),
+        `The old /project ${action} did not refuse`);
+    }
+  });
+  assert.deepEqual(JSON.parse(board("--json", "--project=release")).map(row => row.id), [id]);
+  assert.ok(!existsSync(join(env.PI_PROJECTS_DIR, "managed.sqlite")) && !existsSync(join(env.PI_PROJECTS_DIR, "managed.sock")),
+    "Using ordinary Projects does not start or attach a managed launch.");
 
   const standalone = join(scratch, "standalone.jsonl");
   const standaloneId = randomUUID();
@@ -108,11 +128,6 @@ try {
     assert.equal(tasks[0].outcome, "Verify the preview rollout");
     assert.equal(tasks[0].status, "planned");
   } finally { store.close(); }
-  if (process.platform !== "win32") {
-    const { pingWorkerHost } = await import(pathToFileURL(requireFromProjects.resolve("@rwjblue/pi-projects-worker/installation")));
-    assert.equal(await pingWorkerHost(join(env.PI_PROJECTS_DIR, "durable-board.sqlite")), undefined,
-      "Installing Projects and using the board must not start a worker host.");
-  }
   await withDashboardCLI(boardEntry, { cwd: scratch, env }, async url => {
     await checkDashboardAssets(url, installedAgent ? "js" : "ts");
     const response = await fetch(new URL("/api/board", url), {
@@ -124,7 +139,7 @@ try {
     assert.ok(tasks.some(task => task.outcome === "Verify the preview rollout"));
   });
   if (!installedAgent) run(cli, ["remove", source]);
-  console.log("Installed the package; created, closed, and reopened a project without a chat turn; adopted a saved chat and delivered its handoff.");
+  console.log("Installed the package; created, closed, and reopened an ordinary project; resumed a saved chat, delivered a handoff, and refused retired commands.");
 } finally {
   rmSync(scratch, { recursive: true, force: true });
 }

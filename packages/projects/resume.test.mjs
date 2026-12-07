@@ -9,9 +9,11 @@ test("outside Rex, select the saved transcript for the current terminal", () => 
   assert.equal(resumePath(opts), saved.path);
 });
 
-test("don't interrupt work or bypass a worker's tool restrictions via a session switch", () => {
+test("reject busy, occupied, retired or missing conversations", () => {
   assert.throws(() => resumePath({ ...opts, idle: false }), /current turn/);
   assert.throws(() => resumePath({ ...opts, chat: { ...saved, attached: true } }), /already open/);
-  assert.throws(() => resumePath({ ...opts, chat: { ...saved, mode: "read-only" } }), /from Rex/);
+  for (const mode of ["read-only", "normal"]) {
+    assert.throws(() => resumePath({ ...opts, chat: { ...saved, mode } }), /Retired worker chats cannot be resumed/);
+  }
   assert.throws(() => resumePath({ ...opts, exists: () => false }), /no saved transcript/);
 });

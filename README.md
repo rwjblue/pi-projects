@@ -1,8 +1,8 @@
 # Pi Projects
 
-A local project board for Pi coding-agent sessions. Give a coordinator an
-outcome, delegate work, and keep track of workers, decisions, and results.
-The worker host and Pi extension live here together and release in lockstep.
+A local board for Pi tasks, decisions, and handoffs. Start a separate
+[verified launch](packages/projects/guides/workers.md) to delegate execution
+and verification. The worker host and Pi extension release in lockstep.
 
 - [Pi Projects extension and user guide](packages/projects/README.md)
 - [Worker runtime](packages/projects-worker/)
@@ -48,9 +48,11 @@ mise exec -- npm run test:package -- .pi-cli/node_modules/@earendil-works/pi-cod
 The smoke stages both workspaces as JavaScript with declarations, serves
 their tarballs on a loopback npm registry, and installs only Projects in a
 fresh profile. To stage tarballs without installing them, use
-`mise exec -- npm run pack:release -- dist`. On a supported host, add the absolute path to
-Rex as a second argument to run the worker lifecycle smoke against that
-same packaged install, with a disposable Rex server and scripted local
-model. CI also runs the package smoke against Pi 1.7 on Node 22.19 using
-`mise -E node22`, and checks the board on Windows, where the Unix-socket
-worker host is not available.
+`mise exec -- npm run pack:release -- dist`. The smoke checks ordinary
+project creation, handoffs, coordinator resume, and refusal of retired
+worker routes. On macOS and Linux it also runs both verified presets against
+two loopback model endpoints. Pass the absolute path to Rex as a second
+argument to exercise both presets in disposable Rex panes and verify that
+reopening a used launch is refused. CI also checks Pi 1.7 on Node 22.19
+using `mise -E node22`, and ordinary Projects on Windows, where the worker
+host is unavailable.

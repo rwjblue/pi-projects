@@ -1,63 +1,36 @@
 # How Pi Projects works
 
-Give the coordinator an outcome rather than managing a set of terminals.
-It records a task, sends focused briefs to workers, and puts their reports
-back into context. Tasks can exist without chats and outlive the workers
-that helped with them.
+## Ordinary project chats
 
-```text
-Outcome → Coordinator → Task ────────────────→ Verified result
-              │          │                          │
-              │          └─ linked worker chats     └─ Library note
-              │                   │
-              └── reports / blockers / answers
-```
+Pi owns saved chats. Projects brings their tasks, reports, library notes,
+and addressed handoffs together in a local registry. The Pi board, Rex
+sidebar, and web dashboard read the same records. They don't start any model
+calls or grant authority to run workers. In Rex, projects have their own
+named session; Rex owns pane placement and focus, not membership or history.
 
-| Part | Responsibility |
-| --- | --- |
-| **Pi** | Owns native coordinator and manual chats. |
-| **Durable worker host** | Owns delegated workers, their runs, decision receipts and SQLite history, independent of terminal attachments. |
-| **Projects** | Keeps tasks, linked workers, reports, decisions and handoffs in a local registry. The full-screen board, Rex sidebar and browser read the same registry without waking a model. |
-| **Rex** | Gives each project a named session in the same running app. It owns placement and focus, not membership or history. |
+The coordinator is a saved Pi chat that can maintain the project's tasks and
+draft library notes. Tasks outlive individual chats and need verification
+before they can be closed. **Ready to read** is chat activity; marking a
+report seen does not erase it or mark a task done.
+[Handoffs](handoffs.md) can come from other projects or standalone chats.
+They reach the recipient on its next human turn, not by waking it.
 
-## Work, attention, and decisions
+## Worker assignments
 
-The coordinator owns the outcome, scope, and next action. By default, it
-assigns implementation and checks to a separate named worker. Read-only
-discovery can inform the assignment but doesn't replace it. When edits are
-needed, the coordinator proposes a focused writable assignment for your
-approval. It can work directly when that makes sense, but it tells you why,
-including when delegation is blocked.
+[Start a verified launch](workers.md) separately from ordinary Pi. The
+operator objective, checkout, model destination, expiry, and tool ceiling
+are bound before the coordinator sends anything. The coordinator decomposes
+work into worker briefs, reviews the evidence, and surfaces decisions. It
+can narrow a worker's tools but cannot add authority or change the pinned
+objective.
 
-After dispatch, the coordinator tells you which named workers launched,
-what each is doing, and where to see their reports and blockers (`/projects`).
-It calls out failed, cancelled, or unconfirmed launches and ends the turn
-without waiting by default. If you need a result in the same turn, it makes
-one bounded check rather than polling until work finishes.
+Workers run in a dedicated local Durable host. They should make the change,
+run the relevant checks, and record where to review the diff and what remains
+unresolved. The operator answers specific blockers and decides whether to
+publish. Closing the coordinator leaves already admitted work running
+under its original time limit; closing a grant stops the next action.
+Only successful, settled handbacks can reach the coordinator or its
+automatic summary. Neither a report nor an answer grants new authority.
 
-The worker reports where to review the diff (a change ID, patch, or checkout
-and changed paths), which checks ran and their results, and what's unresolved.
-The coordinator reviews the result and integrates or publishes it only when
-authorized. A blocked worker can report a concrete question even when its
-tab is hidden. **Ready to read** is chat activity; **Done** is an explicit
-task update with verification.
-
-Read original reports and blockers in `/projects`. An attached coordinator
-can respond to new results and actionable blockers in an
-[automatic update turn](dashboard.md#automatic-worker-updates). The board
-and your next prompt still work when the coordinator can't process an update.
-With exact approval, the coordinator can send your answer to the same worker
-without opening its tab.
-
-Ask the coordinator to distill a result, position, or design into the
-**Library**. Entries can link to the task and to a full document in a repo.
-Drafts are visible as drafts; accept a decision explicitly before treating
-it as the current position.
-
-An [addressed handoff](handoffs.md) can come from another project or a
-standalone chat. It doesn't change memberships or authorize new work.
-
-For Durable workers, **Park** and **Close** leave execution in the host;
-**Stop** explicitly interrupts the active run. Reopening only reconnects to
-history and live output. For native manual chats, **Close** keeps the saved
-transcript and **Leave** removes the project link.
+The launch has its own terminal board and local controls. It doesn't import
+the ordinary registry, prior worker context, or Pi transcripts.

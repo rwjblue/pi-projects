@@ -9,20 +9,20 @@ level; **q** leaves the board without quitting Pi or archiving anything.
 | View | What you can see |
 | --- | --- |
 | **Overview** | Needs you, Interrupted, Ready to read, In flight, and Recently done. Quiet chats and project links are below the work queues. |
-| **Tasks** | Outcomes, owners, next actions, verification, and linked workers. |
+| **Tasks** | Outcomes, owners, next actions, verification, and linked chats. |
 | **Library** | Distilled summaries, positions and designs, linked to their tasks and sources. |
 
 | To do this | Use this |
 | --- | --- |
 | Triage a blocker or result | **b** for Needs you, **r** for Ready to read. **Space** opens details; **a** marks a visible ready report seen. |
-| Visit a chat and get back | **Enter** opens or focuses a chat without starting a worker turn. **c** goes to your Coordinator; **g** goes to the selected project’s Coordinator. |
+| Visit a chat and get back | **Enter** opens or focuses a chat without starting a model turn. **c** goes to your Coordinator; **g** goes to the selected project’s Coordinator. |
 | Find a task or decision | **1–3** switch views. **/** finds, **Enter** opens the match, and **Tab** keeps the filter without opening it. **f** filters by queue or status; **0** clears both filters. |
 | Follow related work | **Enter** reads a task or note. **l** lists its links; **Enter** reads the selected link or **o** jumps straight to a chat. |
 | Switch scope | **Tab** picks a project, **s** drills into the selected item’s project, and **Shift+Tab** returns to All projects. |
 | Read handoffs | **h** opens this chat’s inbox, including from a standalone Pi chat. **Esc** returns to the board. |
 | Start a fresh project | **Shift+N**, or `/project new <slug>`. |
 | Open the browser Library | **w** opens the board’s scope. `/project library [slug]` opens the current or named project; `/project library --all` starts at Active projects. |
-| Archive and quit | From the coordinator, press **x** and confirm, or run `/project close`. Quit other project chats, including parked workers, first. `/project reopen <slug>` restores the same project. |
+| Archive and quit | From the coordinator, press **x** and confirm, or run `/project close`. Quit other project chats first. `/project reopen <slug>` restores the same project. |
 
 On a wide pane, the inspector previews the selected record without marking
 anything seen. Narrow panes use the same list and keys. Press **m** for
@@ -30,26 +30,8 @@ available actions and **?** for keys; the board and inbox honor Pi’s selection
 bindings. To adopt a library draft in the coordinator, run `/project accept <entry-id>`.
 Use `/project supersede <entry-id>` once an older position is no longer current.
 
-## Automatic worker updates
-
-Fresh worker results and requests that need a person land on the board.
-An idle, attached coordinator also starts a **Project worker update** turn
-in its own Pi conversation. It uses the coordinator's selected model and
-chat context. Results qualify after the reporting run settles successfully;
-a manual `/project done` annotation and addressed handoffs stay passive.
-
-Projects never opens a closed coordinator for an update. When you resume or
-reload it, it checks for pending updates. Drafts and dialogs take priority.
-Press **Esc** to stop an inbox turn and pause more automatic updates until
-your next prompt or a new attachment. If you submit a prompt during an
-inbox turn, Projects stops that turn and keeps your text in the editor for
-you to submit normally.
-
-The coordinator can inspect the affected work and continue analysis you
-asked for, but worker text is not approval to dispatch, answer a worker or
-run a tool with effects. The existing exact approval screens still apply.
-If an automatic attempt is interrupted, the same item is not automatically
-retried; find the original on `/projects` or bring it into a regular turn.
+This board is for ordinary project chats. To see workers, blockers, and
+settled handbacks in a verified launch, use [its local board](workers.md#check-work-or-intervene).
 
 ## Open in a browser
 
@@ -83,5 +65,5 @@ keeps up with tasks, notes, and chat activity even when Pi is closed.
 The board's only write is **Mark seen**, which clears a result badge
 without dropping the report. It doesn't see transcripts, start model calls,
 or operate Rex tabs. The link grants access to curated library notes,
-worker reports, and checkout paths, so keep it private. Read addressed
+chat reports, and checkout paths, so keep it private. Read addressed
 handoffs and open chats in Pi.

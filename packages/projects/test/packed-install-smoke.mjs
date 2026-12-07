@@ -2,14 +2,14 @@
 // npm run test:package -- /path/to/pi/dist/bundle/cli.js [/path/to/rex]
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { copyFileSync, existsSync, globSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, globSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { createServer } from "node:http";
 import { once } from "node:events";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
 assert.ok(process.argv[2] && process.env.npm_execpath, "Run npm run test:package -- <Pi CLI JS path> [Rex executable]");
@@ -65,6 +65,7 @@ try {
       assert.ok(paths.includes(required), `${required} missing from ${manifest.name}`);
     }
     for (const path of paths) {
+      assert.doesNotMatch(path, /(?:^|\/)(?:client|host|installation|durable-registry|coordinator-inbox|dispatch-ui|inbox-trigger|review|research|research-vm)\.(?:js|d\.ts)$/, "Retired runtime: " + path);
       assert.ok(!path.endsWith(".ts") || path.endsWith(".d.ts"), `Raw TypeScript in tarball: ${path}`);
       assert.ok(requiredDocs.includes(path) || manifest.files.some(entry =>
         entry.endsWith("/") ? path.startsWith(entry) : path === entry), `Unexpected artifact entry: ${path}`);
@@ -95,44 +96,46 @@ try {
   const source = dirname(manifestPath);
   const resolvePackage = createRequire(manifestPath).resolve;
   const host = resolvePackage("@rwjblue/pi-projects-worker/host");
-  const client = resolvePackage("@rwjblue/pi-projects-worker/client");
-  assert.ok(host.startsWith(agent) && client.startsWith(agent), "Workers must resolve to the managed install, not the checkout.");
-  assert.equal(host.endsWith(".js") && client.endsWith(".js"), true);
+  const launch = resolvePackage("@rwjblue/pi-projects-worker/launch");
+  assert.equal(host, join(dirname(host), "managed-host.js"));
+  assert.equal(launch, join(dirname(host), "managed-cli.js"));
+  assert.ok(host.startsWith(agent) && launch.startsWith(agent), "Managed runtime must resolve to the install, not the checkout.");
   const workerManifest = packs.get("@rwjblue/pi-projects-worker").manifest;
-  assert.deepEqual(Object.keys(workerManifest.exports), ["./registry", "./durable-protocol", "./work", "./handoffs",
-    "./installation", "./host", "./client"]);
+  assert.deepEqual(Object.keys(workerManifest.exports), ["./registry", "./work", "./handoffs", "./host", "./launch"]);
   for (const [name, target] of Object.entries(workerManifest.exports)) {
     assert.equal(target.types, target.default.replace(/\.js$/, ".d.ts"));
     assert.equal(resolvePackage(workerManifest.name + name.slice(1)), join(dirname(host), target.default));
   }
-  const { workerVersion } = await import(pathToFileURL(resolvePackage("@rwjblue/pi-projects-worker/installation")));
-  assert.equal(workerVersion, projectManifest.dependencies["@rwjblue/pi-projects-worker"]);
-  assert.equal(workerVersion, packs.get("@rwjblue/pi-projects-worker").manifest.version);
-  for (const path of [host, client]) await import(pathToFileURL(createRequire(path).resolve("@earendil-works/pi-tui")));
+  for (const retired of ["client", "pilot", "durable-protocol", "installation", "durable-registry", "research", "worker"]) {
+    assert.throws(() => resolvePackage("@rwjblue/pi-projects-worker/" + retired), { code: "ERR_PACKAGE_PATH_NOT_EXPORTED" });
+  }
+  assert.equal(workerManifest.version, projectManifest.dependencies[workerManifest.name]);
   // Resolve and check the installed declarations without checkout-only TS options.
   const consumer = join(source, "declaration-smoke.ts");
   writeFileSync(consumer, `
     import { openRegistry } from "@rwjblue/pi-projects-worker/registry";
     import { projectSnapshot } from "@rwjblue/pi-projects-worker/work";
-    import { workerRequest, type WorkerCommand } from "@rwjblue/pi-projects-worker/durable-protocol";
+    import { startManagedHost } from "@rwjblue/pi-projects-worker/host";
+    import { managedCLI } from "@rwjblue/pi-projects-worker/launch";
     const store = openRegistry({ file: "/tmp/fixture.sqlite" });
     const snapshot = projectSnapshot(store);
     const name: string | undefined = snapshot.projects[0]?.name;
-    const host = await workerRequest(store.file, { op: "ping" });
-    const ready: true = host.ready;
-    // @ts-expect-error An apply request must carry a saved intent ID.
-    await workerRequest(store.file, { op: "apply" });
-    // @ts-expect-error An answer must contain answer text, not permission data.
-    const invalid: WorkerCommand = { id: "intent", worker: "worker", kind: "answer", expected: { rev: 1, run: null }, data: { allow: true } };
+    const host = await startManagedHost("/tmp/store", undefined, { cleanup: true });
+    await host.close();
+    await managedCLI(["status", "--store", "/tmp/store"], "/tmp/pi-projects");
+    // @ts-expect-error Ordinary registry does not dispatch or run workers.
+    store.reserve({ parent: "ordinary" });
   `);
   const tsc = createRequire(import.meta.url).resolve("typescript/bin/tsc");
   await exec(tsc, ["--strict", "--noEmit", "--module", "NodeNext", "--target", "ES2024",
     "--skipLibCheck", "--ignoreConfig", consumer]);
   const smoke = await exec(join(projects, "test/package-smoke.mjs"), [cli, source, agent], { env });
   process.stdout.write(smoke.stdout);
-  if (rex) {
-    const lifecycle = await exec(join(projects, "test/worker-lifecycle-smoke.mjs"), [cli, rex, source], { env });
-    process.stdout.write(lifecycle.stdout);
+  const resume = await exec(join(projects, "test/coordinator-resume-smoke.mjs"), [cli, source, agent], { env });
+  process.stdout.write(resume.stdout);
+  if (process.platform !== "win32") {
+    const managed = await exec(join(projects, "test/managed-launch-smoke.mjs"), [source, ...(rex ? [rex] : [])]);
+    process.stdout.write(managed.stdout);
   }
   console.log(`Pi installed Projects ${projectManifest.version} and its exact worker dependency through npm.`);
   if (output) {

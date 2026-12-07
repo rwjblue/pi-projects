@@ -50,7 +50,6 @@ export function createHandoffs({ statement, tx, row, project, now }: Pick<Regist
 
   function resolve(spec: HandoffRequest) {
     const sender = owned(spec.sender, spec.owner);
-    if (sender.mode === "read-only") throw new Error("Read-only workers report to their own coordinator.");
     if (Boolean(spec.project) === Boolean(spec.replyTo)) throw new Error("Choose either a project or an incoming handoff to reply to.");
     const note = handoffText(spec.note);
     let original: HandoffRow | undefined;

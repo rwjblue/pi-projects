@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { DatabaseSync } from "node:sqlite";
 import { openRegistry } from "./registry.ts";
 import { projectSnapshot } from "./work.ts";
 
@@ -50,8 +51,8 @@ test("archiving preserves work and project identity, excludes standalone chats, 
   assert.throws(() => store.closeProject("release", "release"), /other chats/);
   store.release("worker", "worker");
 
-  const queued = store.reserve({ parent: "release", key: "launch", mode: "normal", title: "Check", task: task.id });
-  assert.equal(store.beginOpen(queued.id, "ticket"), true);
+  const chat = store.get("worker");
+  assert.equal(store.beginOpen(chat.id, "ticket"), true);
   assert.throws(() => store.closeProject("release", "release"), /other chats/);
   time += 60_001;
   assert.equal(store.closeProject("release", "release"), "release");
@@ -59,7 +60,7 @@ test("archiving preserves work and project identity, excludes standalone chats, 
   assert.deepEqual(projectSnapshot(store).rows.map((row) => row.id), ["docs"]);
   assert.throws(() => store.attach("release", "standalone"), /archived/);
   assert.throws(() => store.work.saveTask("release", "release", { id: task.id, status: "done", verification: "Verified" }), /archived/);
-  assert.equal(store.beginOpen(queued.id, "new-ticket"), false);
+  assert.equal(store.beginOpen(chat.id, "new-ticket"), false);
 
   const other = openRegistry({ file });
   try {
@@ -71,9 +72,9 @@ test("archiving preserves work and project identity, excludes standalone chats, 
     assert.equal(other.reopenProject("release"), true);
     assert.equal(store.project("release").coordinator, "release");
     assert.equal(store.work.home("release").session, "rex-home");
-    const claimLaunch = { id: queued.id, owner: "late", cwd: "/work", path: "/work/log.jsonl", title: "Check", pid: process.pid };
+    const claimLaunch = { id: chat.id, owner: "late", cwd: chat.cwd, path: chat.path, title: chat.title, pid: process.pid };
     assert.equal(store.claim({ ...claimLaunch, launch: "ticket" }), false);
-    assert.equal(store.beginOpen(queued.id, "new-ticket"), true);
+    assert.equal(store.beginOpen(chat.id, "new-ticket"), true);
     assert.equal(store.claim({ ...claimLaunch, launch: "new-ticket" }), true);
   } finally { other.close(); }
 });
@@ -90,25 +91,25 @@ test("new project registration cannot replace an existing coordinator or leave o
   assert.equal(store.project("other"), undefined);
 });
 
-test("worker assignment and explicit blockers don't manufacture task completion", (t) => {
-  const { store, claim } = fixture(t);
+test("an existing ordinary task link and report don't manufacture task completion", t => {
+  const { store, claim, file } = fixture(t);
   const task = createTask(store);
-  const params = { key: "dispatch", title: "Check staging", mode: "read-only", task: task.id };
-  assert.throws(() => store.reserve({ ...params, parent: "docs" }), /task/);
-  const worker = store.reserve({ ...params, parent: "release" });
-  assert.equal(worker.task, task.id);
-  assert.equal(store.reserve({ ...params, parent: "release" }).id, worker.id);
+  claim("linked");
+  store.attach("release", "linked");
+  const raw = new DatabaseSync(file);
+  try { raw.prepare("INSERT INTO task_chats VALUES(?,?)").run("linked", task.id); }
+  finally { raw.close(); }
+  assert.equal(store.get("linked").task, task.id);
+  store.activity("linked", "linked", "working");
   assert.throws(() => store.work.saveTask("release", "release", {
     id: task.id, status: "done", verification: "Verified",
   }), /settle/);
-  claim(worker.id);
-  store.activity(worker.id, worker.id, "ready");
+  store.activity("linked", "linked", "ready");
   assert.equal(projectSnapshot(store).tasks[0].status, "planned");
-  store.report(worker.id, worker.id, "needs-you", "Which environment?");
-  assert.throws(() => store.work.saveTask("release", "release", { id: task.id, status: "done", verification: "Verified" }), /worker question/);
-  store.report(worker.id, worker.id, "ready", "Staging passed");
+  store.report("linked", "linked", "needs-you", "Which environment?");
+  assert.throws(() => store.work.saveTask("release", "release", { id: task.id, status: "done", verification: "Verified" }), /linked chat's question/);
+  store.report("linked", "linked", "ready", "Staging passed");
   assert.equal(store.work.saveTask("release", "release", { id: task.id, status: "done", verification: "Staging and prod passed" }).status, "done");
-  assert.throws(() => store.reserve({ ...params, key: "new call", parent: "release" }), /open task/);
 });
 
 test("a library draft has an explicit lifecycle and only links within its project", (t) => {
@@ -125,15 +126,8 @@ test("a library draft has an explicit lifecycle and only links within its projec
   assert.equal(store.work.entryStatus("release", "release", entry.id, "superseded").status, "superseded");
 });
 
-test("failed manual launches are visible and a layout operation excludes a second entrant", (t) => {
+test("a layout operation excludes a second entrant", t => {
   const { store, file } = fixture(t);
-  const task = createTask(store);
-  const params = { parent: "release", title: "Try a launch", mode: "normal", task: task.id };
-  for (let i = 0; i < 5; i++) {
-    const worker = store.reserve({ ...params, key: String(i) });
-    store.failReservation(worker.id);
-    assert.equal(store.get(worker.id).state, "interrupted");
-  }
   const peer = openRegistry({ file });
   try {
     const key = store.work.takeLayout("release", process.pid);

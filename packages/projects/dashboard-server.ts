@@ -84,8 +84,8 @@ export async function serveDashboard(store: Registry, { project, onBoard }: { pr
       if (req.headers.authorization !== `Bearer ${key}`) return send(401);
       if (req.method === "GET" && req.url === "/api/board") {
         const snapshot = projectSnapshot(store, undefined, "all");
-        const rows = snapshot.rows.map(({ id, title, project, parent, cwd, state, note, attached, mode, updated, reportId, reportState, reportNote, task, unreadHandoffs }) =>
-          ({ id, title, project, parent, cwd, state, note, attached, mode, updated, reportId, reportState, reportNote, task, unreadHandoffs }));
+        const rows = snapshot.rows.map(({ id, title, project, parent, cwd, state, note, attached, updated, reportId, reportState, reportNote, task, unreadHandoffs }) =>
+          ({ id, title, project, parent, cwd, state, note, attached, updated, reportId, reportState, reportNote, task, unreadHandoffs }));
         const board = { ...snapshot, project, rows } satisfies DashboardSnapshot;
         send(200, JSON.stringify(board), "application/json");
         onBoard?.();

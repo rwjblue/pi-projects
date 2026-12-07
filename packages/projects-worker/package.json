@@ -1,6 +1,6 @@
 {
   "name": "@rwjblue/pi-projects-worker",
-  "description": "Worker host and terminal client for Pi Projects",
+  "description": "Verified coordinator and Durable worker host for Pi Projects",
   "version": "0.2.0",
   "private": true,
   "type": "module",
@@ -18,29 +18,26 @@
   },
   "exports": {
     "./registry": "./registry.ts",
-    "./durable-protocol": "./durable-protocol.ts",
     "./work": "./work.ts",
     "./handoffs": "./handoffs.ts",
-    "./installation": "./installation.ts",
-    "./host": "./host.ts",
-    "./client": "./client.ts"
+    "./host": "./managed-host.ts",
+    "./launch": "./managed-cli.ts"
   },
   "files": [
     "registry.ts",
     "durable-protocol.ts",
     "work.ts",
     "handoffs.ts",
-    "coordinator-inbox.ts",
-    "installation.ts",
-    "host.ts",
-    "client.ts",
-    "durable-registry.ts",
     "worker.ts",
-    "review.ts",
-    "research.ts",
-    "research-vm.ts",
     "protocol-types.ts",
-    "storage.ts"
+    "storage.ts",
+    "managed-authority.ts",
+    "managed-cli.ts",
+    "managed-coordinator.ts",
+    "managed-host.ts",
+    "managed-model.ts",
+    "managed-tools.ts",
+    "managed-wire.ts"
   ],
   "scripts": {
     "test": "node --test \"*.test.mjs\""
@@ -48,10 +45,9 @@
   "dependencies": {
     "@earendil-works/chord": "1.8.0",
     "@earendil-works/pi-ai": "1.8.0",
-    "@earendil-works/pi-codemode": "1.8.0",
     "@earendil-works/pi-coding-agent": "1.8.0",
     "@earendil-works/pi-durable": "1.8.0",
     "@earendil-works/pi-schema": "1.8.0",
-    "@earendil-works/pi-tui": "1.8.0"
+    "typebox": "1.3.27"
   }
 }

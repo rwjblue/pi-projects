@@ -1,11 +1,10 @@
 # Send a handoff
 
-Each project keeps its own coordinator and workers. A chat in another
-project—or in no project at all—can send a question or result to a
-coordinator without joining that project. To find a project slug, open
-`/projects` and use **Tab** to switch scope. Handoffs work between saved
-chats on the same machine. Read-only research workers still report to their
-own coordinator.
+A saved Pi chat in another project—or in no project at all—can send a
+question or result to an ordinary project coordinator without joining.
+To find a project slug, open `/projects` and use **Tab** to switch scope.
+Handoffs are local to the ordinary registry and never enter a verified
+worker launch.
 
 ```text
 /project send release The audit is ready. One change needs a decision.

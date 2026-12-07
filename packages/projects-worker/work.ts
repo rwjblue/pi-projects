@@ -43,13 +43,6 @@ type Draft<T> = { [K in keyof T]?: T[K] | undefined };
 export type TaskDraft = Draft<Omit<Task, "project" | "updated">>;
 export type EntryDraft = Draft<Omit<Entry, "project" | "updated" | "status">>;
 
-export function confirmedWorkerText(text: unknown) {
-  if (typeof text !== "string" || !text.trim() || text.length > 2000 || /[\p{Cc}\p{Cf}]/u.test(text.replace(/\n/g, ""))) {
-    throw new Error("Use 1–2000 characters of plain text for the worker response.");
-  }
-  return text;
-}
-
 function field(value: string | null | undefined, max: number, label: string) {
   const text = (value ?? "").replace(/\r\n?/g, "\n").split("\n")
     .map((part) => part.replace(/[\p{Cc}\p{Cf}]/gu, " ")).join("\n").trim();
@@ -68,7 +61,7 @@ function entryView(r: EntryRow): Entry {
 }
 
 export function createWork({ statement, tx, row, project, now, alive, chatState }:
-  Omit<RegistryServices, "isLive"> & { chatState: (row: NonNullable<ReturnType<RegistryServices["row"]>>) => State }) {
+  RegistryServices & { chatState: (row: NonNullable<ReturnType<RegistryServices["row"]>>) => State }) {
   function coordinator(chat: string, attachment: string) {
     const self = row(chat);
     const record = self?.project && project(self.project);
@@ -111,15 +104,10 @@ export function createWork({ statement, tx, row, project, now, alive, chatState 
         if (!taskStates.includes(status)) throw new Error("Invalid task status.");
         let verification = null;
         if (status === "done") {
-          if (statement(`SELECT 1 FROM task_chats tc JOIN chats c ON tc.chat=c.id
-            LEFT JOIN durable_workers d ON d.worker=c.id
-            WHERE tc.task=? AND c.project=? AND (c.report='needs-you' OR d.status='needs-you')`).get(id, self.project)) {
-            throw new Error("Resolve the worker question before closing the task.");
-          }
-          const inFlight = statement<{ id: string }>(`SELECT c.id FROM task_chats tc JOIN chats c ON tc.chat=c.id
-            WHERE tc.task=? AND c.project=?`).all(id, self.project)
-            .some(({ id }) => ["queued", "working"].includes(chatState(row(id)!)));
-          if (inFlight) throw new Error("Wait for the assigned workers to settle before closing the task.");
+          const linked = statement<{ id: string }>(`SELECT c.id FROM task_chats tc JOIN chats c ON tc.chat=c.id
+            WHERE tc.task=? AND c.project=?`).all(id, self.project).flatMap(({ id }) => row(id) ?? []);
+          if (linked.some(r => chatState(r) === "needs-you")) throw new Error("Resolve the linked chat's question before closing the task.");
+          if (linked.some(r => ["queued", "working"].includes(chatState(r)))) throw new Error("Wait for assigned chats to settle before closing the task.");
           if (!spec.verification && previous?.status !== "done") throw new Error("Record verification before closing the task.");
           verification = field(spec.verification ?? previous?.verification, 2000, "Verification");
         }

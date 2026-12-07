@@ -1,13 +1,8 @@
 # Pi Projects
 
-**Give a coordinator an outcome. Track its workers, decisions, and results
-without reading every chat.**
-
-Coordinators and manually opened chats use ordinary Pi. Delegated workers run
-in a local Durable host with their own saved conversations. In Rex, each
-project gets a named session with **Coordinator** as its first tab.
-
-[Watch the walkthrough](guides/media/project-workflow.mp4)
+Track tasks, decisions, and handoffs in ordinary Pi chats. When you want
+workers to execute and verify an assignment, start a separate
+[verified launch](guides/workers.md).
 
 ## Install
 
@@ -17,64 +12,57 @@ Requires [Pi](https://pi.dev/) 1.7 or later and Node.js 22.19 or later.
 pi install npm:@rwjblue/pi-projects
 ```
 
-If you previously installed Projects from a local path, remove that entry
-first to avoid loading it twice. Installing Projects also installs its matching
-worker runtime. Projects [starts the local host](guides/workers.md) when you
-first delegate work or open a worker.
+Remove an older local-path install first to avoid loading Projects twice.
+Installing Projects also installs the matching worker runtime. Installing,
+opening a board, or resuming a Pi chat does not start any workers.
 
-## Quickstart in Rex
+## Run a worker assignment
 
-1. Run `/project new release` from any Pi terminal, including a blank one.
-   From the shell, use `pi '/project new release'`. No previous conversation
-   or model call is needed. The new chat becomes the **Coordinator** tab
-   in the **release** Rex session. To bring an existing chat instead, run
-   `/project create release` in that chat.
-2. Give it an outcome: “Verify the preview rollout. Have two workers check
-   staging and builds independently, then summarize what still needs a
-   decision.” The coordinator tracks the task and dispatches named workers
-   without opening tabs. An idle coordinator responds to new worker results
-   and decisions that need you in its own chat.
-3. Run `/projects` for the attention inbox. Press **b** for blockers, **r**
-   for results, or **Space** for details. Wider panes show a passive preview.
-   **2** is Tasks, **3** is Library, **Tab** picks a project, and **m** lists
-   available actions. **w** opens the web library via Rex.
-4. Answer in the coordinator, or press **Enter** on a worker to show its
-   named tab. **p** parks it from the board; Ctrl+D detaches a Durable worker
-   without stopping it.
-   `/project coordinator` or **c** on the board returns to your coordinator.
-5. Ask the coordinator to keep a decision or design in the **Library**.
-   Review its rationale and use `/project accept <entry-id>` to adopt it.
-6. When finished, quit any still-open workers, then run `/project close`
-   from the coordinator. This archives the project and quits that chat.
-   Find it with `/projects --archived` or restore it with
-   `/project reopen release`.
+On macOS or Linux, start `pi-projects launch --help` in a terminal. If
+`pi-projects` isn't on your PATH, use
+`npm exec --package @rwjblue/pi-projects -- pi-projects launch --help`
+for the published package.
 
-## Resume an existing project
+[Choose Local tools or Inspect](guides/workers.md), set a pinned model
+destination, and submit your objective. A fresh coordinator can give a
+worker a smaller tool set, never a larger one. Workers execute, check their
+work, and report without routine dispatch or tool approvals. Use the launch's
+board and local controls to see results, answer questions, steer, or stop.
+**Local tools grants unsandboxed Bash access as your account.**
 
-From an interactive shell, run `pi '/project coordinator release'` with your
-project’s slug, or enter `/project coordinator release` in Pi. The launcher can
-be blank or untracked. In Rex, Projects focuses the existing Coordinator tab or
-restores it; outside Rex, Pi switches to the saved chat if it isn’t already
-open. If it is open, return to that terminal rather than opening a duplicate.
-To reactivate an archived project, explicitly use `/project reopen release`.
+## Organize ordinary Pi chats
 
-## Without Rex
+1. Run `/project new release` to start a fresh project chat, or
+   `/project create release` to make your current saved chat its coordinator.
+   Neither gives Pi worker authority. In Rex, the coordinator gets the first
+   tab of the named project session; outside Rex, Pi switches to its transcript.
+2. Open another saved Pi chat and use `/project join release` to link it.
+   Use `/project task <outcome>` in the coordinator to track work. Ask it
+   to draft notes in the Library; use `/project accept <entry-id>` to adopt
+   a draft.
+3. Run `/projects` for the board. **b** shows blockers, **r** shows
+   reports, and **Space** shows details. **2** opens Tasks, **3** opens
+   Library, **Tab** picks a project, and **m** shows available actions.
+   `/project inbox` opens your addressed handoffs.
+4. Quit other project chats, then run `/project close` from the coordinator.
+   This archives the project and quits the chat. Find it with
+   `/projects --archived` or restore it with `/project reopen release`.
 
-Run `/project new release` from a blank or existing Pi terminal. Pi switches
-to the new coordinator. In a second terminal, start a saved chat and use
-`/project join release`. Tasks, the library, reports and handoffs are the
-same. The board can resume a closed chat in the current terminal. If it's
-already live, return to its original terminal. Launching detached workers and
-turning them into named tabs requires Rex.
+### Resume a saved project chat
 
-## In the browser
+Use `/project coordinator release` in Pi or run
+`pi '/project coordinator release'` from a shell. The launcher can be
+blank or untracked. In Rex, Projects focuses or restores the Coordinator tab.
+Outside Rex, Pi switches to the saved chat if it isn't already open.
+Return to the live terminal instead of starting a duplicate.
 
-Run `/project library` for a private link to the live library. In Rex it opens
-on the viewing device through Rex’s localhost forwarding. To keep the
-dashboard available independently of Pi, run
-`npm exec --package @rwjblue/pi-projects -- pi-projects --web`. Use the project
-selector to see tasks, library notes, and reports, including for archived
-projects.
+### Browse in a browser
+
+Use `/project library` for a private link to the live ordinary project
+library. In Rex, it's available on the viewing device over local port
+forwarding. Run `pi-projects --web` to keep the dashboard available
+independently of Pi. Use the project selector to see tasks, notes, and
+reports from active or archived projects.
 
 - [How Pi Projects works](guides/how-it-works.md)
 - [Use Pi Projects in Rex](guides/rex.md)

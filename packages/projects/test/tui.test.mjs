@@ -3,7 +3,6 @@ import test from "node:test";
 import { KeybindingsManager, TUI_KEYBINDINGS, stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 import { browseProjects } from "../project-screen.ts";
 import { browseHandoffs, confirmHandoff } from "../handoffs-ui.ts";
-import { confirmDispatch } from "../dispatch-ui.ts";
 
 const ESC = "\x1b", ENTER = "\r", TAB = "\t", BACKTAB = "\x1b[Z";
 const DOWN = "\x1b[B", RIGHT = "\x1b[C", PGDN = "\x1b[6~", END = "\x1b[F";
@@ -60,7 +59,7 @@ function terminal(t, { rows = 20, cols = 80, bindings = {} } = {}) {
 const chat = (id, title, state, extra = {}) => ({
   id, title, state, updated: 1, project: "release", parent: "coord", cwd: "/checkouts/release",
   attached: true, live: true, block: id, path: "/transcripts/" + id, note: null, reportId: null, reportNote: null,
-  reportState: null, task: null, mode: "normal", unreadHandoffs: 0, ...extra,
+  reportState: null, task: null, unreadHandoffs: 0, ...extra,
 });
 const defaultSnapshot = () => ({
   projects: [{ name: "docs", coordinator: "docs-coord" }, { name: "release", coordinator: "coord" }],
@@ -89,15 +88,13 @@ test("first-class blocker/result queues and short pane titles", (t) => {
   assert.doesNotMatch(ui.render(), /Staging audit/);
 });
 
-test("the coordinator can review the selected exact tool request without opening the worker", t => {
+test("the ordinary board has no worker launch, continuation or effect approval actions", t => {
   const ui = terminal(t);
-  const snapshot = defaultSnapshot();
-  Object.assign(snapshot.rows[0], { durable: true, reportId: "permission-1", note: "Approval required: write",
-    decision: { id: "permission-1", state: "escalated", reason: "Unclear destination." } });
-  board(ui, { snapshot: () => snapshot });
+  board(ui);
   ui.press(" ");
-  assert.match(ui.render(), /Unclear destination/);
-  assert.deepEqual(ui.press("a"), { kind: "decide", id: "worker-a", question: "permission-1" });
+  ui.press("m");
+  assert.doesNotMatch(ui.render(), /New (task )?worker|Park worker|Prepare continuation|exact tool request/);
+  assert.match(ui.render(), /New project/);
 });
 
 test("search filters live; arrows and Enter work without a second submit", (t) => {
@@ -385,188 +382,6 @@ test("short inbox shows how to reach older and newer pages", (t) => {
   assert.match(ui.render(), /Page 1 →/);
   ui.press(RIGHT);
   assert.match(ui.render(), /Page 2 ←/);
-});
-
-const dispatch = {
-  project: "release", task: "task-1", title: "Verify rollout", cwd: "/checkouts/verified rollout",
-  briefs: [
-    { title: "Implement", brief: "Start of exact brief\n" + "Long detail for inspection\n".repeat(30) + "FINAL EVIDENCE" },
-    { title: "Test", brief: 'Second exact brief\u001b[31m\n  Preserve indentation.' },
-  ],
-};
-
-function assertCard(frame, width) {
-  const [top, ...lines] = frame.split("\n");
-  const rule = "─".repeat(width - 2);
-  assert.equal(top, `╭${rule}╮`);
-  assert.equal(lines.pop(), `╰${rule}╯`);
-  assert.ok(lines.every((row) => row.startsWith("│") && row.endsWith("│") && visibleWidth(row) === width));
-}
-
-test("writable dispatch shows a focused compact card for the entire batch", async (t) => {
-  const ui = terminal(t);
-  const pending = confirmDispatch(ui.ctx, dispatch, undefined, ui.onClose);
-  ui.input("y");
-  assert.equal(ui.closed, false, "cannot approve before the first frame");
-  const { anchor, width } = ui.options.overlayOptions;
-  assert.equal(anchor, "center");
-  assert.ok(width < ui.tui.terminal.columns);
-  assert.equal(ui.options.blocked.kind, "permission");
-  const frame = ui.render();
-  assertCard(frame, width);
-  assert.match(frame, /Launch 2 writable workers/);
-  assert.match(frame, /unsandboxed access/);
-  for (const text of ["release / Verify rollout (task-1)", dispatch.cwd, "1. Implement", "2. Test", "Enter/Esc Cancel (default)", "Inspect exact briefs", "y Approve launch"]) {
-    assert.ok(frame.includes(text), text);
-  }
-  assert.doesNotMatch(frame, /Start of exact brief/);
-  assert.equal(ui.press("y"), true);
-  assert.equal(await pending, true);
-});
-
-test("writable dispatch inspects frozen details without approving and Enter defaults to cancel", async (t) => {
-  const ui = terminal(t, { rows: 12 });
-  const pending = confirmDispatch(ui.ctx, dispatch, undefined, ui.onClose);
-  ui.render();
-  ui.press("i", "y");
-  assert.equal(ui.closed, false);
-  assert.match(ui.render(), /Start of exact brief/);
-  ui.press(END);
-  const frame = ui.render();
-  assert.match(frame, /FINAL EVIDENCE/);
-  assert.ok(frame.includes('"Second exact brief\\u001b[31m"'), frame);
-  assert.match(frame, /"  Preserve indentation."/);
-  ui.input(ESC);
-  ui.input("y");
-  assert.equal(ui.closed, false, "returning from inspection needs a new compact frame before approval");
-  assert.match(ui.render(), /Launch 2 writable workers/);
-  assert.equal(ui.press(ENTER), false);
-  assert.equal(await pending, false);
-});
-
-test("writable dispatch withholds approval when resize leaves no room for the complete card", async (t) => {
-  const ui = terminal(t);
-  const pending = confirmDispatch(ui.ctx, dispatch, undefined, ui.onClose);
-  const needed = ui.render().split("\n").length;
-  ui.tui.terminal.rows = needed;
-  ui.input("y");
-  assert.equal(ui.closed, false, "old frame is stale before resize renders");
-  assert.match(ui.render(), /y Approve launch/);
-  ui.tui.terminal.rows--;
-  const tooShort = ui.render();
-  assert.match(tooShort, /Enlarge pane to approve/);
-  assert.doesNotMatch(tooShort, /Approve launch/);
-  ui.press("y", "Y");
-  assert.equal(ui.closed, false, "frame and action rows must fit together");
-
-  ui.tui.terminal.rows = 20;
-  ui.render();
-  ui.tui.terminal.columns = 23;
-  ui.input("y");
-  assert.equal(ui.closed, false, "a width-only resize also invalidates approval");
-  ui.tui.terminal.rows = 8;
-  assertCard(ui.render(), 23);
-  ui.press("y", "i");
-  const inspection = ui.render();
-  assertCard(inspection, 23);
-  assert.match(inspection, /Exact briefs/);
-  assert.match(inspection, /Start of exact brief/);
-  assert.match(inspection, /PgUp\/PgDn/);
-  ui.press(PGDN, "y");
-  assert.equal(ui.closed, false);
-  assert.doesNotMatch(ui.render(), /Start of exact brief|Approve launch/);
-  ui.tui.terminal.columns = 40;
-  ui.press(END);
-  assert.match(ui.render(), /Preserve indentation/);
-  ui.press(ENTER);
-  ui.tui.terminal.rows = 2;
-  assert.match(ui.render(), /Resize pane/);
-  ui.press("y");
-  assert.equal(ui.press(ESC), false);
-  assert.equal(await pending, false);
-});
-
-test("a single writable dispatch falls back to Shift+y when y is mapped", async (t) => {
-  const ui = terminal(t, { bindings: { "tui.select.pageDown": "y" } });
-  const preview = { ...dispatch, cwd: "/checkouts/漢字\u001b[7m", briefs: [{ title: "**literal**\u202e", brief: "Exact" }] };
-  const pending = confirmDispatch(ui.ctx, preview, undefined, ui.onClose);
-  const frame = ui.render();
-  for (const text of ["Launch 1 writable worker?", '"/checkouts/漢字\\u001b[7m"', "1. **literal**\\u{202e}", "Shift+y Approve launch"]) {
-    assert.ok(frame.includes(text), text);
-  }
-  assert.doesNotMatch(frame, /2\. Test/);
-  ui.press("y", "i", "Y");
-  assert.equal(ui.closed, false);
-  ui.press(ESC);
-  assert.equal(ui.press("Y"), true);
-  assert.equal(await pending, true);
-});
-
-test("background review grant requires every exact page in the current layout", async t => {
-  const ui = terminal(t, { rows: 16 });
-  const authorization = { mode: "reviewed", tools: ["write"], instructions: Array.from({ length: 45 }, (_, i) => `Rule ${i}`).join("\n") };
-  const pending = confirmDispatch(ui.ctx, { ...dispatch, authorization }, undefined, ui.onClose);
-  assert.match(ui.render(), /Coordinator-reviewed/);
-  ui.press("y", "i", END, ESC, "y");
-  assert.equal(ui.closed, false, "jumping to End does not cover skipped rules");
-  ui.press("i");
-  for (let page = 0; page < 12; page++) ui.press(PGDN);
-  ui.press(ESC);
-  assert.match(ui.render(), /y Approve launch/);
-  ui.tui.terminal.rows++;
-  ui.press("y");
-  assert.equal(ui.closed, false, "resizing invalidates the exact review");
-  ui.press("i");
-  for (let page = 0; page < 12; page++) ui.press(PGDN);
-  ui.press(ESC);
-  assert.equal(ui.press("y"), true);
-  assert.equal(await pending, true);
-});
-
-test("research review shows destination and literal text before approval", async t => {
-  const ui = terminal(t, { rows: 30 });
-  const research = { version: 1, inputs: [{ id: "letter", text: "Line 1\n  exact line 2" }] };
-  const target = { provider: "fixture", id: "fake", api: "fixture-api", baseUrl: "https://example.invalid/v1" };
-  const pending = confirmDispatch(ui.ctx, { ...dispatch, briefs: [{ title: "Research", brief: "Use the approved letter." }], research, target }, undefined, ui.onClose);
-  assert.match(ui.render(), /Launch 1 research worker/);
-  assert.match(ui.render(), /No shell, filesystem or MCP/);
-  ui.press("y");
-  assert.equal(ui.closed, false);
-  ui.press("i");
-  const detail = ui.render();
-  for (const field of ["Exact brief and inputs", "fixture/fake", target.baseUrl, "literal text", "  exact line 2"]) assert.ok(detail.includes(field), field);
-  ui.press(ESC);
-  assert.equal(ui.press("y"), true);
-  assert.equal(await pending, true);
-});
-
-test("writable dispatch reports unavailable keys rather than hiding an approval", async (t) => {
-  const ui = terminal(t, { bindings: { "tui.select.pageDown": ["y", "shift+y"] } });
-  const pending = confirmDispatch(ui.ctx, dispatch, undefined, ui.onClose);
-  assert.match(ui.render(), /Approval keys unavailable/);
-  ui.press("y", "Y");
-  assert.equal(ui.press(ENTER), false);
-  assert.equal(await pending, false);
-});
-
-test("writable dispatch closes once when the project UI closes while inspecting", async (t) => {
-  const ui = terminal(t);
-  const stop = new AbortController();
-  const pending = confirmDispatch(ui.ctx, dispatch, stop.signal, ui.onClose);
-  ui.press("i");
-  ui.close();
-  stop.abort();
-  ui.input("y");
-  assert.equal(await pending, false);
-});
-
-test("writable dispatch is cancelled by an aborted tool while inspecting", async (t) => {
-  const ui = terminal(t);
-  const stop = new AbortController();
-  const pending = confirmDispatch(ui.ctx, dispatch, stop.signal, ui.onClose);
-  ui.press("i");
-  stop.abort();
-  assert.equal(await pending, false);
 });
 
 test("a confirmation supports paging but cannot approve until the end was displayed", (t) => {

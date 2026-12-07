@@ -6,7 +6,6 @@ import { createConnection, createServer } from "node:net";
 import { test } from "node:test";
 import { openRegistry } from "@rwjblue/pi-projects-worker/registry";
 import { libraryUrl, serveDashboard } from "./dashboard-server.ts";
-import { pendingReports } from "./inbox.ts";
 import { checkDashboardAssets } from "./test/dashboard-fixture.mjs";
 
 test("local dashboard follows registry changes and acknowledges only the displayed revision", async (t) => {
@@ -71,7 +70,7 @@ test("local dashboard follows registry changes and acknowledges only the display
     assert.equal((await seen(row)).status, 409);
     assert.equal((await seen(store.get("worker"))).status, 204);
     assert.equal(store.get("worker").state, "idle");
-    assert.equal(pendingReports(store.list("release"), "coordinator", [])[0].note, "New draft");
+    assert.equal(store.get("worker").reportNote, "New draft", "acknowledging results does not erase the report");
 
     // A Rex forward is transparent TCP. The client browser sends its own port
     // in Host and Origin instead of the dashboard host's original port.

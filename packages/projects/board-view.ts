@@ -7,7 +7,7 @@ export type BoardState = keyof typeof stateLabels;
 type Groupable = { state: string; title: string; project: string | null; note: string | null; cwd: string; unreadHandoffs?: number };
 export type BoardChat = Groupable & {
   id: string; state: BoardState; parent: string | null; attached: boolean; updated: number;
-  mode: "normal" | "read-only" | null; task: string | null; reportId: string | null;
+  task: string | null; reportId: string | null;
   reportState: "ready" | "done" | "needs-you" | null; reportNote: string | null; unreadHandoffs: number;
 };
 export type BoardTask = {
