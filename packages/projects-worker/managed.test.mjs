@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { test } from "node:test";
 import { createManagedLaunch, managedLedger, managedSocket, openManaged } from "./managed-authority.ts";
+import { readManagedAssignment } from "./managed-inspect.ts";
 import { startManagedHost } from "./managed-host.ts";
 import { sendManaged } from "./managed-wire.ts";
 import { runManagedTool } from "./managed-tools.ts";
@@ -61,6 +62,21 @@ async function fixture(t, { preset = "local", clock = Date.now, onRequest } = {}
     } };
 }
 const one = (store, spec = writer) => store.reserve(randomUUID(), [spec])[0];
+test("read-only inspection keeps the exact managed worker identity without preparing or starting it", unix, async t => {
+  const { store, dir, requests } = await fixture(t);
+  store.bindHost(randomUUID(), false);
+  const run = one(store, inspector);
+  const before = store.status();
+  const saved = readManagedAssignment(dir);
+  assert.equal(saved.launch, store.launch.id);
+  assert.deepEqual(saved.runs, [{ ...before[0], brief: inspector.brief }]);
+  assert.equal(saved.runs[0].id, run.id);
+  assert.deepEqual(store.status(), before);
+  assert.equal(existsSync(managedSocket(dir)), false);
+  assert.equal(existsSync(join(dir, `${run.id}.sqlite`)), false);
+  assert.deepEqual(requests, []);
+});
+
 const apply = w => ({ op: "apply", worker: w.id, intent: w.command.id });
 const receipt = w => ({ id: w.command.id, run: w.command.id, worker: w.id, kind: "dispatch", state: "applied", hash: digest(w.command) });
 const modelCall = (name, args) => ({ content: null, tool_calls: [{ id: `call-${randomUUID()}`, type: "function",

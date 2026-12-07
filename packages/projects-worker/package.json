@@ -20,6 +20,7 @@
     "./registry": "./registry.ts",
     "./work": "./work.ts",
     "./handoffs": "./handoffs.ts",
+    "./inspect": "./managed-inspect.ts",
     "./host": "./managed-host.ts",
     "./launch": "./managed-cli.ts"
   },
@@ -27,6 +28,8 @@
     "registry.ts",
     "durable-protocol.ts",
     "work.ts",
+    "work-records.ts",
+    "managed-inspect.ts",
     "handoffs.ts",
     "worker.ts",
     "protocol-types.ts",

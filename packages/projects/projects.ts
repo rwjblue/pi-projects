@@ -1,19 +1,21 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { basename, dirname, extname, resolve } from "node:path";
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { basename, dirname, isAbsolute, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { mkdirSync } from "node:fs";
 import { getAgentDir, SessionManager, type ExtensionAPI, type ExtensionCommandContext, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
-import { defaultFile, line, openRegistry, projectSlug } from "@rwjblue/pi-projects-worker/registry";
-import { serveDashboard } from "./dashboard-server.ts";
-import { openLibrarySplit, showProjectLibrary } from "./library.ts";
+import { line, openRegistry, projectSlug, readRegistry } from "@rwjblue/pi-projects-worker/registry";
+import { readManagedAssignment } from "@rwjblue/pi-projects-worker/inspect";
+import { openDocumentInLeaf } from "./library.ts";
 import { openChat } from "./rex.ts";
-import { adoptCoordinator, createProjectHome, exposeBlock, focusProjectChat, type RexLocation } from "./rex-home.ts";
+import { adoptCoordinator, assertLocal, createProjectHome, exposeBlock, focusProjectChat, inspect, localServer, type RexLocation } from "./rex-home.ts";
 import { coordinatorPlaybook, managementTools, registerCoordinator } from "./coordinator.ts";
-import { browseProjects, type ProjectView } from "./project-screen.ts";
-import { projectSnapshot } from "@rwjblue/pi-projects-worker/work";
+import { browseProjects, pointAt, showDetail, type ProjectView } from "./project-screen.ts";
+import { entryRef, taskRef, type Ref, type Tab } from "./project-board-view.ts";
+import { decisionForm, moveTaskForm, taskForm } from "./project-actions.ts";
+import { documentReference, projectSnapshot, type Snapshot } from "@rwjblue/pi-projects-worker/work";
+import { publicationTurn } from "./publication.ts";
 import { humanInbox, inboxType } from "./inbox.ts";
 import { visibleHandoffs } from "./inbox-view.ts";
 import { terminalText } from "./tui-parts.ts";
@@ -25,13 +27,13 @@ type Registry = ReturnType<typeof openRegistry>;
 type Chat = NonNullable<ReturnType<Registry["get"]>>;
 
 const extension = fileURLToPath(import.meta.url);
-const boardEntry = fileURLToPath(new URL(`./board${extname(extension)}`, import.meta.url));
 const modelTools = [...managementTools, "project_report", "project_handoff"];
-const help = "/project new <slug> · create|join <slug> · close · reopen <slug> · library [slug]\n" +
-  "/project coordinator [slug] · leave · split [all]\n" +
-  "/project task <outcome> · accept|supersede <entry-id> · needs|done <note> · clear\n" +
-  "/project send <project> <message> · inbox · reply <id> <message>\n" +
+const help = "/projects [open <slug> | library [slug] | workers [--store <directory>]]\n" +
+  "/projects new <slug> · create|join <slug> · close · reopen <slug> · coordinator [slug] · leave\n" +
+  "/projects task <outcome> · accept|supersede <file-id>[@revision] · needs|done <note> · clear\n" +
+  "/projects send <project> <message> · inbox · reply <id> <message>\n" +
   "To run workers, start a verified assignment with pi-projects launch --help.";
+const empty: Snapshot = { projects: [], rows: [], tasks: [], library: [] };
 
 export default function projects(pi: ExtensionAPI) {
   const owner = randomUUID();
@@ -42,8 +44,10 @@ export default function projects(pi: ExtensionAPI) {
   let uiPrompts = 0;
   let closeBoard: (() => void) | undefined;
   let browsing = false;
-  let lastBoard: { chat: string; view: ProjectView; archived: boolean } | undefined;
-  let dashboard: Promise<Awaited<ReturnType<typeof serveDashboard>>> | undefined;
+  let projectedPrompt = false;
+  let generation = 0;
+  let activeView: ProjectView | undefined;
+  const publication = publicationTurn();
 
   pi.registerMessageRenderer(inboxType, (message, { outputPad }) => {
     const text = visibleHandoffs(message.content, (message.details as { handoffs?: string[] } | undefined)?.handoffs);
@@ -71,33 +75,30 @@ export default function projects(pi: ExtensionAPI) {
     pi.setActiveTools(active);
   }
 
-  pi.on("session_start", (_event, ctx) => {
+  function read<T>(fn: (store: Registry) => T) {
+    const store = readRegistry();
+    if (!store) return;
+    try { return fn(store); }
+    finally { store.close(); }
+  }
+
+  function idleMembership(ctx: ExtensionContext) {
+    if (!ctx.isIdle() || ctx.hasPendingMessages()) throw new Error("Wait for this chat to settle before changing project membership.");
+  }
+
+  function attachSession(ctx: ExtensionContext, { initialize = false, launch }: { initialize?: boolean; launch?: string } = {}) {
+    if (db) return db;
+    idleMembership(ctx);
     const path = ctx.sessionManager.getSessionFile();
-    id = ctx.sessionManager.getSessionId();
-    const [launchId, requested] = (process.env.PI_PROJECTS_LAUNCH ?? "").split(":");
-    if (launchId && (!path || launchId !== id || !requested)) {
-      ctx.ui.notify("Projects: Pi did not load the expected saved chat. Nothing was attached.", "error");
-      ctx.shutdown();
-      return;
-    }
-    if (!path) return; // --no-session
-    db = openRegistry();
-    if (db.isRetiredChat(id)) {
-      db.close();
-      db = undefined;
-      ctx.ui.notify("Projects cannot reopen a retired worker chat. Start a fresh assignment with pi-projects launch.", "error");
-      ctx.shutdown();
-      return;
-    }
-    if (!db.claim({ id, owner, path, cwd: ctx.cwd, pid: process.pid,
-      title: ctx.sessionManager.getSessionName() || basename(ctx.cwd),
-      block: ctx.mode === "tui" ? process.env.REX_BLOCK : undefined, launch: requested })) {
-      db.close();
-      db = undefined;
-      ctx.ui.notify("Projects: this chat could not be attached; tracking disabled.", "warning");
-      if (requested) ctx.shutdown();
-      return;
-    }
+    if (!path) throw new Error("Use a saved-capable Pi session to track a chat.");
+    const store = openRegistry({ existing: !initialize });
+    try {
+      if (!store.claim({ id, owner, path, cwd: ctx.cwd, pid: process.pid, title: ctx.sessionManager.getSessionName() || basename(ctx.cwd),
+        block: ctx.mode === "tui" ? process.env.REX_BLOCK : undefined, launch })) {
+        throw new Error("Projects could not attach this chat. Check other Pi sessions or the saved launch before retrying.");
+      }
+    } catch (err) { store.close(); throw err; }
+    db = store;
     expose(ctx);
     status(ctx);
     timer = setInterval(() => {
@@ -105,15 +106,44 @@ export default function projects(pi: ExtensionAPI) {
       catch (err) { ctx.ui.setStatus("projects", `Projects offline: ${line(String(err))}`); }
     }, 5_000);
     timer.unref();
+    return store;
+  }
 
-    if (requested) delete process.env.PI_PROJECTS_LAUNCH; // /reload reattaches, it does not launch again.
+  pi.on("session_start", (_event, ctx) => {
+    generation++;
+    id = ctx.sessionManager.getSessionId();
+    const launch = process.env.PI_PROJECTS_LAUNCH;
+    const [launchId, requested, extra] = (launch ?? "").split(":");
+    const path = ctx.sessionManager.getSessionFile();
+    try {
+      if (launch && (!path || launchId !== id || !requested || extra !== undefined)) {
+        throw new Error("Pi did not load the expected saved chat. Nothing was attached.");
+      }
+      if (!path) return;
+      const known = read(store => ({ retired: store.isRetiredChat(id), chat: store.get(id) }));
+      if (known?.retired) {
+        ctx.ui.notify("Projects cannot reopen a retired worker chat. Start a fresh assignment with pi-projects launch.", "error");
+        ctx.shutdown();
+        return;
+      }
+      if (!known?.chat && !requested) return; // Browsers are never registered just for opening Pi.
+      attachSession(ctx, requested ? { launch: requested } : {});
+      if (requested) delete process.env.PI_PROJECTS_LAUNCH;
+    } catch (err) {
+      ctx.ui.notify(line(String(err), 350), launch ? "error" : "warning");
+      if (launch) ctx.shutdown();
+    }
   });
 
   pi.on("session_shutdown", () => {
+    generation++;
+    publication.reset();
+    activeView = undefined;
     closeBoard?.();
     if (timer) clearInterval(timer);
-    void dashboard?.then((server) => server.close()).catch(() => {});
-    dashboard = undefined;
+    timer = undefined;
+    projectedPrompt = false;
+    uiPrompts = 0;
     if (!db) return;
     try { db.release(id, owner); }
     finally { db.close(); db = undefined; }
@@ -121,7 +151,11 @@ export default function projects(pi: ExtensionAPI) {
   pi.on("session_info_changed", (event, ctx) => {
     db?.rename(id, owner, event.name || basename(ctx.cwd));
   });
+  pi.on("input", (event, ctx) => {
+    publication.input(event, ctx.isIdle() && !ctx.hasPendingMessages());
+  });
   pi.on("before_agent_start", (event, ctx) => {
+    publication.start(event);
     turnFailed = false;
     db?.activity(id, owner, "working");
     status(ctx);
@@ -132,18 +166,29 @@ export default function projects(pi: ExtensionAPI) {
     if (project?.coordinator === id) event.systemPromptOptions.sections["pi-project"] = coordinatorPlaybook;
     if (event.messageType === "user") return humanInbox(db, id, owner, ctx);
   });
-  pi.on("agent_before_settle", event => { turnFailed = event.outcome !== "completed"; });
+  pi.on("agent_before_settle", event => {
+    // The initial input does not authorize an automatic continuation appended at settlement.
+    publication.reset();
+    turnFailed = event.outcome !== "completed";
+  });
   pi.on("agent_settled", (event, ctx) => {
-    db?.activity(id, owner, event.aborted || turnFailed ? "interrupted" : "ready");
+    publication.reset();
+    db?.activity(id, owner, !event.aborted && !turnFailed ? "ready" : "interrupted");
     status(ctx);
   });
   pi.on("ui_prompt_start", (event) => {
     uiPrompts++;
-    if (!browsing || event.kind !== "custom") db?.prompt(id, owner, event.title || "Pi is waiting for input");
+    if (db && !browsing) {
+      db.prompt(id, owner, event.title || "Pi is waiting for input");
+      projectedPrompt = true;
+    }
   });
   pi.on("ui_prompt_end", () => {
     uiPrompts = Math.max(0, uiPrompts - 1);
-    if (!uiPrompts) db?.prompt(id, owner, null);
+    if (!uiPrompts && projectedPrompt) {
+      db?.prompt(id, owner, null);
+      projectedPrompt = false;
+    }
   });
 
   const rex = async (args: string[]): Promise<unknown> => {
@@ -217,22 +262,31 @@ export default function projects(pi: ExtensionAPI) {
     return true;
   }
 
-  async function jumpTo(row: Chat, ctx: ExtensionCommandContext): Promise<boolean> {
-    if (row.project && coordinatorOf(row.project).id === row.id) return goHome(row.project, ctx);
+  async function jumpTo(row: Chat, ctx: ExtensionCommandContext, store: Registry): Promise<boolean> {
+    if (!row.project) throw new Error("This chat is no longer in the selected project.");
+    if (coordinatorOf(row.project, store).id === row.id) return goHome(row.project, ctx, store);
     const anchor = process.env.REX_BLOCK;
     if (anchor) {
       const block = await withLayout(row.id, async () => {
-        const latest = requireStore().get(row.id);
-        if (!latest) throw new Error("The chat is no longer registered.");
+        const latest = store.get(row.id);
+        if (!latest || latest.project !== row.project || store.project(row.project!)?.archivedAt !== null) {
+          throw new Error("The selected chat moved or its project was archived.");
+        }
         if (latest.attached && !latest.block) throw new Error("This chat is already open outside Rex.");
         const label = line(latest.title, 128);
-        const targetSession = latest.project ? (await ensureHome(latest.project, ctx)).session : undefined;
-        if (!latest.attached) await launch(latest, ctx, { targetSession, label });
-        const block = requireStore().get(latest.id)?.block;
-        if (!block) throw new Error("The chat did not attach in Rex.");
-        await exposeBlock({ exec: rex, block, label, key: latest.id, targetSession });
-        return block;
-      });
+        const remembered = store.work.knownHome(row.project!);
+        const server = await localServer(rex);
+        const requesting = await inspect(rex, anchor);
+        assertLocal(requesting, server);
+        const { sessions } = remembered ? await rex(["ls", "--json"]) as { sessions: { session_id: string }[] } : { sessions: [] };
+        const targetSession = latest.attached ? undefined : remembered && sessions.some(s => s.session_id === remembered)
+          ? remembered : requesting.session_id;
+        if (!latest.attached) await launch(latest, ctx, { targetSession, label }, store);
+        const attached = store.get(latest.id);
+        if (!attached?.block || attached.project !== row.project) throw new Error("The selected chat did not attach in Rex.");
+        await exposeBlock({ exec: rex, block: attached.block, label, key: latest.id, targetSession });
+        return attached.block;
+      }, store);
       ctx.ui.notify(await focusProjectChat({ exec: rex, block, anchor }), "info");
       return true;
     }
@@ -247,7 +301,7 @@ export default function projects(pi: ExtensionAPI) {
     // A separate connection survives Pi's session_shutdown. Reserve the same
     // launch claim as in Rex, so racing recovery attempts cannot both switch.
     if (process.env.PI_PROJECTS_LAUNCH) throw new Error("A Projects launch is already pending in this terminal.");
-    const lease = openRegistry();
+    const lease = openRegistry({ existing: true });
     const ticket = randomUUID();
     const request = `${row.id}:${ticket}`;
     try {
@@ -275,9 +329,15 @@ export default function projects(pi: ExtensionAPI) {
   }
 
   async function createFreshProject(name: string, ctx: ExtensionCommandContext) {
-    const store = requireStore();
-    if (!ctx.isIdle()) throw new Error("Wait for this chat to finish its current turn.");
+    if (!ctx.isIdle() || ctx.hasPendingMessages()) throw new Error("Wait for this chat to finish its current turn.");
+    if (!ctx.sessionManager.getSessionFile()) throw new Error("New projects need a saved-capable Pi session.");
     projectSlug(name);
+    const store = openRegistry();
+    try { await saveFreshProject(name, ctx, store); }
+    finally { store.close(); }
+  }
+
+  async function saveFreshProject(name: string, ctx: ExtensionCommandContext, store: Registry) {
     if (store.project(name)) throw new Error("That project already exists. Open or reopen it instead.");
     // Pi defers creating a session file until it has a conversation. Write a
     // real, named empty session and open it normally; don't fake a user message
@@ -293,27 +353,16 @@ export default function projects(pi: ExtensionAPI) {
     try { store.createProject(name, { id: session.getSessionId(), path, cwd: ctx.cwd, title: name }); }
     catch (err) { rmSync(path); throw err; }
     try {
-      if (!(await goHome(name, ctx))) ctx.ui.notify(`Project saved. Run /project coordinator ${name} to open it.`, "info");
+      if (!(await goHome(name, ctx, store))) ctx.ui.notify(`Project saved. Run /projects coordinator ${name} to open it.`, "info");
     } catch (err) {
-      throw new Error(`Project saved. Run /project coordinator ${name} to open it. ${String(err)}`);
+      throw new Error(`Project saved. Run /projects coordinator ${name} to open it. ${String(err)}`);
     }
-  }
-
-  async function showLibrary(project: string | undefined, ctx: ExtensionCommandContext) {
-    const store = requireStore();
-    if (project && !store.project(project)) throw new Error(`No project named ${project}.`);
-    const anchor = process.env.REX_BLOCK;
-    await showProjectLibrary({ anchor, project, exec: rex, active: () => db === store,
-      openSplit: () => openLibrarySplit({ exec: rex, anchor, file: realpathSync(defaultFile()), project }),
-      dashboard: () => dashboard ??= serveDashboard(store).catch((err) => { dashboard = undefined; throw err; }),
-      notify: (message: string, type: "info" | "warning") => ctx.ui.notify(message, type),
-    });
   }
 
   function closeProject(ctx: ExtensionCommandContext) {
     if (!ctx.isIdle() || ctx.hasPendingMessages()) throw new Error("Wait for the coordinator to finish before closing.");
     const name = requireStore().closeProject(id, owner);
-    ctx.ui.notify(`Archived ${name}. View it with /projects ${name} or reactivate with /project reopen ${name}.`, "info");
+    ctx.ui.notify(`Archived ${name}. View it with /projects open ${name} or reactivate with /projects reopen ${name}.`, "info");
     ctx.shutdown();
   }
 
@@ -329,14 +378,15 @@ export default function projects(pi: ExtensionAPI) {
   type Address = Omit<HandoffRequest, "sender" | "owner" | "key">;
   function sendHandoff(ctx: ExtensionContext, address: Address) {
     savedTranscript(ctx.sessionManager.getSessionFile());
-    const sent = requireStore().handoffs.send({ ...address, sender: id, owner });
+    const sent = attachSession(ctx).handoffs.send({ ...address, sender: id, owner });
     return `Handoff ${sent.id.slice(0, 8)} sent to ${sent.recipientProject ?? sent.recipientTitle}. No chat was prompted.`;
   }
 
   async function browse<T>(open: () => Promise<T>) {
+    const previous = browsing;
     browsing = true;
     try { return await open(); }
-    finally { browsing = false; closeBoard = undefined; }
+    finally { browsing = previous; closeBoard = undefined; }
   }
 
   async function showHandoffs(ctx: ExtensionCommandContext, fromBoard = false) {
@@ -388,7 +438,7 @@ export default function projects(pi: ExtensionAPI) {
       return result(`Handoff ${sent.id} is in the recipient's inbox. No chat was prompted.`);
     },
   });
-  registerCoordinator(pi, () => ({ store: requireStore(), id, owner }));
+  registerCoordinator(pi, () => ({ store: requireStore(), id, owner }), publication);
   pi.registerTool({
     name: "project_report", label: "Report work status", defaultActive: false,
     description: "Save a concrete question (needs-you), a result for review (ready), a finished outcome (done), or resolve the current report (clear).",
@@ -405,189 +455,319 @@ export default function projects(pi: ExtensionAPI) {
     },
   });
 
-  pi.registerCommand("project", {
-    description: "Organize ordinary project chats; open their coordinator, library, or handoff inbox",
-    getArgumentCompletions(prefix) {
-      const actions = ["new", "create", "join", "close", "reopen", "library", "coordinator",
-        "leave", "split", "task", "accept", "supersede", "needs", "done", "clear", "send", "inbox", "reply"];
-      const [, action, name] = /^(join|reopen|library|coordinator)\s+([^\s]*)$/.exec(prefix) ?? [];
-      if (action) return db?.work.projects()
-        .filter((project) => project.name.startsWith(name!) && (action === "library" ||
-          (action === "reopen") === (project.archivedAt != null)))
-        .map((project) => ({ value: `${action} ${project.name}`, label: project.name })) ?? [];
-      return actions.filter((action) => action.startsWith(prefix)).map((action) => ({ value: action, label: action }));
-    },
-    async handler(args, ctx) {
-      const [, action, value = ""] = /^(\S+)(?:\s+([\s\S]*))?$/.exec(args.trim()) ?? [];
+  async function withStore<T>(fn: (store: Registry) => Promise<T>) {
+    if (db) return fn(db);
+    const store = openRegistry({ existing: true });
+    try { return await fn(store); }
+    finally { store.close(); }
+  }
+
+  function canEdit(project: string) {
+    const p = db?.project(project);
+    return Boolean(p && p.archivedAt === null && p.coordinator === id && db?.owns(id, owner));
+  }
+
+  function editStore(project: string) {
+    if (!canEdit(project)) throw new Error("Open the active project's coordinator to change its work records.");
+    return requireStore();
+  }
+
+  function documentId(value: string) {
+    const parsed = /^([a-f0-9-]{8,36})(?:@(\d{1,10}))?$/i.exec(value);
+    if (!parsed) throw new Error("Use the Library file ID (or ID@revision).");
+    return { id: parsed[1]!, revision: parsed[2] === undefined ? undefined : Number(parsed[2]) };
+  }
+
+  async function showProjects(ctx: ExtensionCommandContext, initial: ProjectView["place"], managed?: string) {
+    if (ctx.mode !== "tui") throw new Error("Use /projects in Pi's terminal, or pi-projects --json for inspection.");
+    const epoch = generation;
+    const active = () => epoch === generation;
+    const lists = activeView?.lists;
+    const view: ProjectView = { place: initial, ...(lists ? { lists } : {}) };
+    activeView = view;
+    let message: string | undefined;
+    const onClose = (close?: () => void) => { closeBoard = close; };
+    const handleDecision = (ref: Ref, decision: "accepted" | "superseded") => decisionForm({
+      ctx, store: editStore(ref.project), id, owner, active, onClose,
+    }, ref, decision);
+    while (active()) {
+      const action = await browseProjects(ctx, {
+        view, ...(message ? { message } : {}), self: id, rex: Boolean(process.env.REX_BLOCK), handoffs: Boolean(db), canEdit,
+        snapshot: () => managed ? { board: empty, managed: readManagedAssignment(managed) } : { board: read(store => projectSnapshot(store, undefined, "all")) ?? empty },
+        read: ref => ref.kind === "entry" ? read(store => ({ entry: store.work.entry(ref.id, ref.project, ref.revision),
+          revisions: store.work.revisions(ref.id, ref.project) })) ?? {} : ref.kind === "task"
+            ? read(store => ({ history: store.work.history(ref.id, ref.project) })) ?? {} : {},
+        onClose,
+      });
+      if (!action || !active()) return;
+      message = undefined;
       try {
-        if (action && ["worker", "park", "continue", "receipt", "deliver"].includes(action)) {
-          throw new Error("Workers require a verified assignment. In a terminal run pi-projects launch --help.");
+        switch (action.kind) {
+          case "handoffs": await showHandoffs(ctx, true); break;
+          case "inspect-store": {
+            const folder = (await ctx.ui.input("Absolute path to an existing managed assignment store", managed))?.trim();
+            if (!folder || !active()) break;
+            if (!isAbsolute(folder)) throw new Error("Use an absolute managed store directory.");
+            managed = readManagedAssignment(folder).dir;
+            view.place = { tab: "Workers", scope: managed };
+            view.back = [];
+            break;
+          }
+          case "launch-help":
+            message = "Ordinary projects do not dispatch. Run pi-projects launch --help in a terminal for a verified assignment.";
+            break;
+          case "new-project": {
+            const name = await ctx.ui.input("Name the new project (slug)");
+            if (name?.trim() && active()) { await createFreshProject(name.trim(), ctx); return; }
+            break;
+          }
+          case "archive":
+            editStore(action.project);
+            if (await ctx.ui.confirm(`Archive ${action.project} and quit this coordinator?`, "Tasks, Library files, and chats are kept.") && active()) {
+              editStore(action.project);
+              closeProject(ctx);
+              return;
+            }
+            break;
+          case "reopen":
+            if (await ctx.ui.confirm(`Reopen ${action.project}?`, "The ordinary project becomes active again.") && active()) {
+              await withStore(async store => store.reopenProject(action.project));
+              expose(ctx);
+              status(ctx);
+              message = `Reopened ${action.project}.`;
+            }
+            break;
+          case "home":
+            if (await withStore(store => goHome(action.project, ctx, store))) return;
+            message = "Switch cancelled.";
+            break;
+          case "open-chat": {
+            const opened = await withStore(async store => {
+              const row = store.get(action.ref.id);
+              if (row?.project !== action.ref.project || store.project(action.ref.project)?.archivedAt !== null) {
+                throw new Error("The selected chat moved or its project was archived.");
+              }
+              return jumpTo(row, ctx, store);
+            });
+            if (opened && !process.env.REX_BLOCK) return;
+            if (!opened) message = "Switch cancelled.";
+            break;
+          }
+          case "open-leaf": {
+            const saved = read(store => ({ file: store.file, entry: store.work.entry(action.ref.id, action.ref.project, action.ref.revision) }));
+            if (!saved) throw new Error("The Library is no longer available.");
+            let opened = false;
+            let fallback = "Leaf unavailable here";
+            try { opened = await openDocumentInLeaf({ exec: rex, anchor: process.env.REX_BLOCK, ...saved, active }); }
+            catch (err) { fallback = `Could not open Leaf: ${line((err as Error).message, 200)}`; }
+            if (!opened) {
+              showDetail(view, action.ref);
+              message = `${fallback} · reading the saved revision in Pi.`;
+            }
+            break;
+          }
+          case "read-result": {
+            const preview = { action: "Mark result from", label: `${action.title} (${action.ref.project}) as read`,
+              note: action.note ?? "This Pi turn finished without a separate report. Marking it read clears the Ready to read badge.",
+              exact: true };
+            if (!(await confirmHandoff(ctx, preview, undefined, onClose)) || !active()) break;
+            const seen = await withStore(async store => store.seen(action.ref.id, action.updated, action.receipt, action.ref.project));
+            message = seen ? "Marked the result read." : "The result changed. Inspect it again.";
+            status(ctx);
+            break;
+          }
+          case "new-task":
+          case "edit-task":
+          case "move-task":
+          case "reorder-task":
+          case "link-chat": {
+            const project = action.kind === "new-task" ? action.project : action.ref.project;
+            const store = editStore(project);
+            const card = action.kind === "new-task" ? undefined : store.work.task(action.ref.id, project);
+            if (action.kind !== "new-task" && card?.updated !== action.expected) throw new Error("Task changed. Review it again.");
+            if (action.kind === "reorder-task") {
+              const moved = store.work.reorderTask(id, owner, card!.id, action.expected, action.rank, action.direction);
+              message = moved ? `Reordered ${card!.label}.` : "The card is already at the edge of its lane.";
+              break;
+            }
+            if (action.kind === "link-chat") {
+              const rows = store.list(project).filter(row => row.id !== id && !row.task);
+              if (!rows.length) { message = "No unlinked ordinary chats in this project. No worker was launched."; break; }
+              const labels = rows.map(row => `${row.title} · ${row.id}`);
+              const label = await ctx.ui.select(`Link an ordinary chat to ${card!.label} (does not launch work)`, labels);
+              if (!active()) return;
+              const row = label ? rows[labels.indexOf(label)] : undefined;
+              if (row) {
+                store.work.linkChat(id, owner, card!.id, row.id, action.expected);
+                message = `Linked ${row.title} to ${card!.label}.`;
+              }
+              break;
+            }
+            const spec = action.kind === "move-task" ? await moveTaskForm(ctx, card!, action.lane) : await taskForm(ctx, card);
+            if (!active()) return;
+            if (!spec) break;
+            const task = store.work.saveTask(id, owner, { ...spec, id: card?.id, expected: card?.updated });
+            if (!view.place.detail && view.place.tab !== "Tasks") view.place = { tab: "Tasks", scope: project };
+            pointAt(view, taskRef(task), task.status);
+            message = `${task.label} · ${task.status === "in-flight" ? "In Progress" : task.status}.`;
+            break;
+          }
+          case "decision": {
+            const entry = await handleDecision(action.ref, action.decision);
+            if (entry) message = `${entry.title} @${entry.revision}: ${entry.status}.`;
+            break;
+          }
         }
-        if (action === "coordinator" && value) {
-          // This is a recovery entry point, not a claim on the launcher.
-          const temporary = db ? undefined : openRegistry();
-          try { await goHome(value, ctx, temporary ?? requireStore()); }
-          finally { temporary?.close(); }
-          return;
-        }
-        const store = requireStore();
+      } catch (err) { message = line(String(err), 350); }
+    }
+  }
+
+  const operations = ["open", "new", "create", "join", "close", "reopen", "library", "workers", "coordinator",
+    "leave", "task", "accept", "supersede", "needs", "done", "clear", "send", "inbox", "reply", "--archived", "all"];
+  const completions = (prefix: string) => {
+    const [, action, name] = /^(open|join|reopen|library|coordinator)\s+([^\s]*)$/.exec(prefix) ?? [];
+    if (action) {
+      try {
+        return read(store => store.work.projects().filter(p => p.name.startsWith(name!) &&
+          (action === "open" || action === "library" || (action === "reopen") === (p.archivedAt != null)))
+          .map(p => ({ value: `${action} ${p.name}`, label: p.name }))) ?? [];
+      } catch { return []; }
+    }
+    return operations.filter(value => value.startsWith(prefix)).map(value => ({ value, label: value }));
+  };
+
+  const handler = async (args: string, ctx: ExtensionCommandContext) => {
+    const [, action = "", value = ""] = /^(\S+)(?:\s+([\s\S]*))?$/.exec(args.trim()) ?? [];
+    const ownScope = db?.get(id)?.project ?? undefined;
+    const epoch = generation;
+    const active = () => epoch === generation;
+    if (browsing) return;
+    await browse(async () => {
+      try {
         switch (action) {
-          case "inbox": await showHandoffs(ctx); return;
+          case "": {
+            const scope = ownScope && canEdit(ownScope) ? ownScope : undefined;
+            return showProjects(ctx, scope ? { tab: "Tasks", scope } : { tab: "Workers" });
+          }
+          case "all": return showProjects(ctx, { tab: "Workers" });
+          case "--archived": return showProjects(ctx, { tab: "Workers", archived: true });
+          case "open": {
+            const [, name, document] = /^(\S+)(?:\s+--document\s+(\S+))?$/.exec(value) ?? [];
+            if (!name) throw new Error("Use /projects open <slug> [--document <id>@<revision>].");
+            const scope = projectSlug(name);
+            if (!read(store => store.project(scope))) throw new Error(`No project named ${scope}.`);
+            if (!document) return showProjects(ctx, { tab: "Tasks", scope });
+            const { id: file, revision } = documentId(document);
+            if (revision === undefined) throw new Error("Give the exact saved ID@revision.");
+            const entry = read(store => store.work.entry(file, scope, revision))!;
+            return showProjects(ctx, { tab: "Library", scope, detail: { ref: entryRef(entry), scroll: 0 } });
+          }
+          case "workers": {
+            if (!value) return showProjects(ctx, { tab: "Workers" });
+            const match = /^--store\s+([\s\S]+)$/.exec(value);
+            const folder = match?.[1];
+            if (!folder || !isAbsolute(folder)) throw new Error("Use /projects workers --store <absolute-directory>.");
+            const managed = readManagedAssignment(folder).dir;
+            return showProjects(ctx, { tab: "Workers", scope: managed }, managed);
+          }
+          case "library": {
+            const scope = value === "--all" ? undefined : value || ownScope;
+            if (scope && !read(store => store.project(projectSlug(scope)))) throw new Error(`No project named ${scope}.`);
+            if (scope) return showProjects(ctx, { tab: "Library", scope });
+            const projects = read(store => store.work.projects()) ?? [];
+            if (!projects.length) return showProjects(ctx, { tab: "Workers" });
+            const name = await ctx.ui.select("Open project Library", projects.map(p => p.name));
+            if (active() && name) return showProjects(ctx, { tab: "Library", scope: name });
+            return;
+          }
+          case "worker": case "park": case "continue": case "receipt": case "deliver":
+            throw new Error("Workers require a verified assignment. In a terminal run pi-projects launch --help.");
+          case "split":
+            ctx.ui.notify("The sidebar was replaced by /projects. Press 3 for Workers, or 2 for Library.", "info");
+            return;
+          case "inbox": return showHandoffs(ctx);
           case "send":
           case "reply": {
             const [, to, note] = /^(\S+)\s+([\s\S]+)$/.exec(value) ?? [];
-            if (!to || !note) throw new Error(action === "send" ? "Use /project send <slug> <message>." : "Use /project reply <id> <message>.");
+            if (!to || !note) throw new Error(`Use /projects ${action} ${action === "send" ? "<slug>" : "<id>"} <message>.`);
             ctx.ui.notify(sendHandoff(ctx, { ...(action === "send" ? { project: to } : { replyTo: to }), note }), "info");
             return;
           }
           case "new": {
             const name = value || (ctx.mode === "tui" ? await ctx.ui.input("Name the new project (slug)") : undefined);
-            if (name?.trim()) await createFreshProject(name.trim(), ctx);
+            if (active() && name?.trim()) await createFreshProject(name.trim(), ctx);
             return;
           }
           case "close":
-            if (value) throw new Error("Use /project close in the project's coordinator.");
+            if (value) throw new Error("Use /projects close in the project's coordinator.");
             closeProject(ctx);
             return;
           case "reopen": {
-            if (!value) throw new Error("Use /project reopen <slug>.");
+            const scope = projectSlug(value);
             if (!ctx.isIdle()) throw new Error("Wait for this chat to finish its current turn.");
-            if (store.reopenProject(value)) {
-              expose(ctx);
-              status(ctx);
-              ctx.ui.notify(`Reopened ${value}.`, "info");
-            }
-            await goHome(value, ctx);
+            await withStore(async store => {
+              if (store.reopenProject(scope)) {
+                expose(ctx);
+                status(ctx);
+                ctx.ui.notify(`Reopened ${scope}.`, "info");
+              }
+              await goHome(scope, ctx, store);
+            });
             return;
           }
-          case "library":
-            if (ctx.mode !== "tui") throw new Error("Open the library from the Pi terminal or run pi-projects --web.");
-            await showLibrary(value === "--all" ? undefined : value || store.get(id)?.project || undefined, ctx);
-            return;
           case "create":
           case "join": {
+            idleMembership(ctx);
+            const scope = projectSlug(value);
             const path = ctx.sessionManager.getSessionFile();
-            if (action === "create" && path && !existsSync(path)) {
-              ctx.ui.notify("This creates an ordinary project. For workers, start a separate assignment with pi-projects launch.", "info");
-              await createFreshProject(value, ctx);
-              return;
-            }
+            if (action === "create" && path && !existsSync(path)) return createFreshProject(scope, ctx);
             if (action === "create" || !process.env.REX_BLOCK) savedTranscript(path);
-            store.attach(value, id, action === "create");
+            const store = attachSession(ctx, { initialize: action === "create" });
+            store.attach(scope, id, action === "create");
             expose(ctx);
             status(ctx);
             if (action === "create") {
               ctx.ui.notify("Ordinary project saved. For workers, start a separate assignment with pi-projects launch.", "info");
-              if (ctx.mode === "tui" && process.env.REX_BLOCK) {
-                try { await goHome(value, ctx); }
-                catch (err) { throw new Error(`Project saved. Run /project coordinator to retry the Rex layout. ${String(err)}`); }
-              }
-              return;
+              if (ctx.mode === "tui" && process.env.REX_BLOCK) await goHome(scope, ctx, store);
             }
-            break;
+            return;
           }
           case "task": {
-            const task = store.work.saveTask(id, owner, { title: line(value, 160), outcome: value });
-            ctx.ui.notify(`Task ${task.id.slice(0, 8)} added to ${task.project}.`, "info");
+            const task = requireStore().work.saveTask(id, owner, { title: line(value, 160), outcome: value });
+            ctx.ui.notify(`Task ${task.label} added to ${task.project}.`, "info");
             return;
           }
-          case "accept":
-          case "supersede": {
-            const entry = store.work.entryStatus(id, owner, value, action === "accept" ? "accepted" : "superseded");
-            ctx.ui.notify(`${entry.title}: ${entry.status}.`, "info");
+          case "accept": case "supersede": {
+            if (!ownScope) throw new Error("Open the owning coordinator to decide on a Library file.");
+            const store = editStore(ownScope);
+            const { id: file, revision } = documentId(value);
+            const entry = store.work.entry(file, ownScope, revision);
+            const changed = await decisionForm({ ctx, store, id, owner, active, onClose: close => { closeBoard = close; } },
+              entryRef(entry), action === "accept" ? "accepted" : "superseded");
+            if (changed) ctx.ui.notify(`${changed.title} @${changed.revision}: ${changed.status}.`, "info");
             return;
           }
-          case "leave": store.detach(id); expose(ctx); break;
-          case "needs": store.report(id, owner, "needs-you", value); break;
-          case "done": store.report(id, owner, "done", value); break;
-          case "clear": store.report(id, owner, null); break;
-          case "parent":
-          case "coordinator": {
-            const slug = value || store.get(id)?.project;
-            if (!slug) throw new Error("Use /project coordinator <project> outside a project.");
-            await goHome(slug, ctx);
+          case "leave": idleMembership(ctx); requireStore().detach(id); expose(ctx); status(ctx); return;
+          case "needs": case "done": case "clear":
+            requireStore().report(id, owner, action === "clear" ? null : action === "needs" ? "needs-you" : "done", value);
+            status(ctx);
+            return;
+          case "parent": case "coordinator": {
+            const scope = value || ownScope;
+            if (!scope) throw new Error("Use /projects coordinator <slug> outside a project.");
+            await withStore(store => goHome(projectSlug(scope), ctx, store));
             return;
           }
-          case "split": {
-            if (!process.env.REX_BLOCK) throw new Error("Open Pi in Rex first.");
-            if (value && value !== "all") throw new Error("Use /project split or /project split all.");
-            const scope = value === "all" ? null : store.get(id)?.project;
-            await rex(["split", "--json", "-b", process.env.REX_BLOCK, "--split=right", "--ratio", "35",
-              "--label", "Pi Projects", "--focus=false", "--shell=none",
-              "--env", `PI_PROJECTS_DIR=${dirname(resolve(defaultFile()))}`,
-              "--", process.execPath, boardEntry, "--watch",
-              ...(scope ? [`--project=${scope}`] : [])]);
-            return;
-          }
-          default: ctx.ui.notify(help, "info"); return;
-        }
-        status(ctx);
-        ctx.ui.notify(`Projects: ${action} saved.`, "info");
-      } catch (err) { ctx.ui.notify(line(String(err), 350), "error"); }
-    },
-  });
-
-  pi.registerCommand("projects", {
-    description: "Browse active Pi projects, or use /projects --archived",
-    getArgumentCompletions(prefix) {
-      const names = ["--archived", "all", ...(db?.work.projects().map(({ name }) => name) ?? [])];
-      return [...new Set(names)].filter((name) => name.startsWith(prefix)).map((name) => ({ value: name, label: name }));
-    },
-    async handler(args, ctx) {
-      if (ctx.mode !== "tui") return;
-      try {
-        const store = requireStore();
-        const chat = id;
-        const target = args.trim();
-        const scope = target && !["all", "--archived"].includes(target) ? target : undefined;
-        const project = scope ? store.project(scope) : undefined;
-        if (scope && !project) throw new Error(`No project named ${scope}.`);
-        const archived = target === "--archived" || project?.archivedAt != null;
-        const view: ProjectView = !target && lastBoard?.chat === chat && !lastBoard.archived ? lastBoard.view : { scope };
-        if (view.scope && store.project(view.scope)?.archivedAt != null && !archived) view.scope = undefined;
-        lastBoard = { chat, view, archived };
-        let message: string | undefined;
-        while (db === store && id === chat) {
-          const action = await browse(() => browseProjects(ctx, {
-            snapshot: () => projectSnapshot(store, undefined, archived ? "archived" : "active"),
-            current: store.get(chat)?.project ?? null, self: chat, archived,
-            rex: Boolean(process.env.REX_BLOCK), view, message, seen: store.seen,
-            onClose: (close) => { closeBoard = close; },
-          }));
-          if (!action || db !== store || id !== chat) return;
-          message = undefined;
-          try {
-            switch (action.kind) {
-              case "handoffs": await showHandoffs(ctx, true); break;
-              case "library": await showLibrary(action.project, ctx); return;
-              case "new-project": {
-                const name = await ctx.ui.input("Name the new project (slug)");
-                if (name?.trim()) { await createFreshProject(name.trim(), ctx); return; }
-                break;
-              }
-              case "close-project": {
-                const name = store.get(chat)?.project;
-                if (name && await ctx.ui.confirm(`Archive ${name} and quit this coordinator?`, "Tasks, library, and chats are kept. Reopen the project at any time.")) {
-                  closeProject(ctx);
-                  return;
-                }
-                break;
-              }
-              case "home":
-                if (await goHome(action.project, ctx)) return;
-                message = "Switch cancelled.";
-                break;
-              case "open": {
-                const row = store.get(action.id);
-                if (!row) throw new Error("This chat is no longer registered.");
-                if (await jumpTo(row, ctx)) return;
-                message = "Switch cancelled.";
-                break;
-              }
+          default:
+            if (!value && /^[a-z0-9][a-z0-9-]{0,63}$/.test(action) && read(store => store.project(action))) {
+              return showProjects(ctx, { tab: "Tasks", scope: action });
             }
-          } catch (err) { message = line(String(err), 350); }
+            ctx.ui.notify(help, "info");
         }
       } catch (err) { ctx.ui.notify(line(String(err), 350), "error"); }
-    },
-  });
+    }).catch(err => ctx.ui.notify(line(String(err), 350), "error"));
+  };
+
+  pi.registerCommand("projects", { description: "Open Tasks, Library, and Workers", getArgumentCompletions: completions, handler });
+  pi.registerCommand("project", { description: "Deprecated alias for /projects", getArgumentCompletions: completions, handler });
 }

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { copyFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -37,11 +37,8 @@ try {
     const target = join(stage, name);
     const { private: sourceOnly, scripts: _scripts, files, bin, exports, pi, ...manifest } = manifestAt(dir);
     assert.ok(sourceOnly);
-    for (const file of ["README.md", "LICENSE", ...files.filter(file => !file.endsWith(".ts") && file !== "dashboard/")]) {
+    for (const file of ["README.md", "LICENSE", ...files.filter(file => !file.endsWith(".ts"))]) {
       cpSync(join(dir, file), join(target, file), { recursive: true });
-    }
-    if (files.includes("dashboard/")) {
-      for (const file of ["index.html", "board.css"]) copyFileSync(join(dir, "dashboard", file), join(target, "dashboard", file));
     }
     const staged = {
       ...manifest,

@@ -1,5 +1,5 @@
 // Boot Pi from two packed artifacts without publishing either one.
-// npm run test:package -- /path/to/pi/dist/bundle/cli.js [/path/to/rex]
+// npm run test:package -- /path/to/pi/dist/bundle/cli.js [/path/to/rex [/path/to/leaf]]
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { existsSync, globSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -17,6 +17,7 @@ assert.ok(process.argv[2] && process.env.npm_execpath, "Run npm run test:package
 const caller = process.env.INIT_CWD ?? process.cwd();
 const cli = resolve(caller, process.argv[2]);
 const rex = process.argv[3] && resolve(caller, process.argv[3]);
+const leaf = process.argv[4] && resolve(caller, process.argv[4]);
 const output = process.env.PI_PROJECTS_PACK_OUTPUT && resolve(caller, process.env.PI_PROJECTS_PACK_OUTPUT);
 const projects = fileURLToPath(new URL("../", import.meta.url));
 const stage = fileURLToPath(new URL("../../../scripts/pack.ts", import.meta.url));
@@ -59,12 +60,13 @@ try {
     const paths = pack.files.map(({ path }) => path);
     const requiredDocs = ["LICENSE", "README.md", "package.json"];
     if (manifest.name === "@rwjblue/pi-projects") {
-      requiredDocs.push("CHANGELOG.md", "dashboard/app.js", "dashboard/board.css", "dashboard/index.html");
+      requiredDocs.push("CHANGELOG.md", "project-screen.js", "project-actions.js", "library.js");
     }
     for (const required of [...requiredDocs, ...manifest.files.filter(path => !path.endsWith("/"))]) {
       assert.ok(paths.includes(required), `${required} missing from ${manifest.name}`);
     }
     for (const path of paths) {
+      assert.doesNotMatch(path, /dashboard|library-pane/i, "Retired browser path: " + path);
       assert.doesNotMatch(path, /(?:^|\/)(?:client|host|installation|durable-registry|coordinator-inbox|dispatch-ui|inbox-trigger|review|research|research-vm)\.(?:js|d\.ts)$/, "Retired runtime: " + path);
       assert.ok(!path.endsWith(".ts") || path.endsWith(".d.ts"), `Raw TypeScript in tarball: ${path}`);
       assert.ok(requiredDocs.includes(path) || manifest.files.some(entry =>
@@ -101,7 +103,7 @@ try {
   assert.equal(launch, join(dirname(host), "managed-cli.js"));
   assert.ok(host.startsWith(agent) && launch.startsWith(agent), "Managed runtime must resolve to the install, not the checkout.");
   const workerManifest = packs.get("@rwjblue/pi-projects-worker").manifest;
-  assert.deepEqual(Object.keys(workerManifest.exports), ["./registry", "./work", "./handoffs", "./host", "./launch"]);
+  assert.deepEqual(Object.keys(workerManifest.exports), ["./registry", "./work", "./handoffs", "./inspect", "./host", "./launch"]);
   for (const [name, target] of Object.entries(workerManifest.exports)) {
     assert.equal(target.types, target.default.replace(/\.js$/, ".d.ts"));
     assert.equal(resolvePackage(workerManifest.name + name.slice(1)), join(dirname(host), target.default));
@@ -115,6 +117,8 @@ try {
   writeFileSync(consumer, `
     import { openRegistry } from "@rwjblue/pi-projects-worker/registry";
     import { projectSnapshot } from "@rwjblue/pi-projects-worker/work";
+    import { readManagedAssignment } from "@rwjblue/pi-projects-worker/inspect";
+    const launchId: string = readManagedAssignment("/tmp/store").launch;
     import { startManagedHost } from "@rwjblue/pi-projects-worker/host";
     import { managedCLI } from "@rwjblue/pi-projects-worker/launch";
     const store = openRegistry({ file: "/tmp/fixture.sqlite" });
@@ -136,6 +140,10 @@ try {
   if (process.platform !== "win32") {
     const managed = await exec(join(projects, "test/managed-launch-smoke.mjs"), [source, ...(rex ? [rex] : [])]);
     process.stdout.write(managed.stdout);
+  }
+  if (rex) {
+    const terminal = await exec(join(projects, "test/terminal-smoke.mjs"), [cli, source, rex, ...(leaf ? [leaf] : [])]);
+    process.stdout.write(terminal.stdout);
   }
   console.log(`Pi installed Projects ${projectManifest.version} and its exact worker dependency through npm.`);
   if (output) {

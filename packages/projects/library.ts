@@ -1,183 +1,111 @@
 import { execFile } from "node:child_process";
-import { constants } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { closeSync, constants, fstatSync, linkSync, lstatSync, mkdirSync, openSync,
+  readFileSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
 import { access, realpath, stat } from "node:fs/promises";
-import { basename, delimiter, extname, isAbsolute, join } from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
-import { fileURLToPath } from "node:url";
+import { basename, delimiter, dirname, isAbsolute, join } from "node:path";
 import { promisify } from "node:util";
-import { libraryUrl } from "./dashboard-server.ts";
-import { libraryApp, libraryId } from "./library-pane.ts";
-import { api, assertLocal, inspect, isId, localServer, located, panes, view, type RexExec, type RexPane } from "./rex-home.ts";
+import { checkStaticHtml, documentReference, entryFilename, type Entry } from "@rwjblue/pi-projects-worker/work";
+import { assertLocal, inspect, localServer, located, view, type RexExec } from "./rex-home.ts";
 
-const shell = "com.superlogical.terminal.shell";
-const suffix = extname(fileURLToPath(import.meta.url));
-const helper = fileURLToPath(new URL(`./library-pane${suffix}`, import.meta.url));
-const probe = promisify(execFile);
+const run = promisify(execFile);
+const missing = (err: unknown) => (err as NodeJS.ErrnoException).code === "ENOENT";
 
-async function executable(path: string) {
-  await access(path, constants.X_OK);
-  const resolved = await realpath(path);
-  return (await stat(resolved)).isFile() ? resolved : undefined;
+function privateDir(path: string) {
+  try { mkdirSync(path, { mode: 0o700 }); }
+  catch (err) { if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err; }
+  const st = lstatSync(path);
+  if (!st.isDirectory() || st.uid !== process.getuid!() || (st.mode & 0o077)) {
+    throw new Error("Projects viewer directories must be private, local directories.");
+  }
+  return path;
+}
+
+/** SQLite is authoritative. Never follow a stored source path, or overwrite a
+ * viewer copy (which another pane may already have open). */
+export function materialize(file: string, entry: Entry) {
+  if (!process.getuid || !isAbsolute(file) || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(entry.id) ||
+      !Number.isSafeInteger(entry.revision) || entry.revision < 1 || !["markdown", "text", "html"].includes(entry.format)) {
+    throw new Error("Cannot materialize this Library revision on this host.");
+  }
+  if (entry.format === "html") checkStaticHtml(entry.body);
+  const root = dirname(file);
+  const st = lstatSync(root);
+  if (!st.isDirectory() || st.uid !== process.getuid() || (st.mode & 0o022)) throw new Error("Unsafe Projects state directory.");
+  const base = privateDir(join(realpathSync(root), "documents"));
+  const dir = privateDir(join(privateDir(join(base, entry.id)), String(entry.revision)));
+  const destination = join(dir, entryFilename(entry));
+  const bytes = Buffer.from(entry.body, "utf8");
+  if (!bytes.length || bytes.length > 256_000) throw new Error("Document exceeds the viewer copy limit.");
+  const matches = () => {
+    let fd: number;
+    try { fd = openSync(destination, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); }
+    catch (err) { if (missing(err)) return false; throw err; }
+    try {
+      const saved = fstatSync(fd);
+      if (!saved.isFile() || saved.nlink !== 1 || saved.uid !== st.uid || (saved.mode & 0o077) || saved.size !== bytes.length ||
+          !readFileSync(fd).equals(bytes)) throw new Error("Viewer copy is not the saved Library revision.");
+      return true;
+    } finally { closeSync(fd); }
+  };
+  if (!matches()) {
+    const tmp = join(dir, `.${randomUUID()}.tmp`);
+    writeFileSync(tmp, bytes, { flag: "wx", mode: 0o600 });
+    try {
+      try { linkSync(tmp, destination); }
+      catch (err) { if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err; }
+    } finally { unlinkSync(tmp); }
+    if (!matches()) throw new Error("Viewer copy was removed before opening.");
+  }
+  return destination;
 }
 
 export async function findLeaf(env = process.env) {
-  const run = async (bin: string, args: string[]) => (await probe(bin, args, { env, timeout: 2000, killSignal: "SIGKILL", maxBuffer: 4096 })).stdout.trim();
-  const path = (env.PATH ?? "").split(delimiter).filter(isAbsolute);
+  const probe = async (bin: string, args: string[]) => (await run(bin, args, { env, timeout: 2000, killSignal: "SIGKILL", maxBuffer: 4096 })).stdout.trim();
+  const executable = async (path: string) => {
+    try {
+      await access(path, constants.X_OK);
+      const resolved = await realpath(path);
+      if ((await stat(resolved)).isFile()) return resolved;
+    } catch { /* Not installed at this path. */ }
+  };
   const find = async (name: string) => {
-    for (const dir of path) {
-      const bin = await executable(join(dir, name)).catch(() => undefined);
+    for (const dir of (env.PATH ?? "").split(delimiter).filter(isAbsolute)) {
+      const bin = await executable(join(dir, name));
       if (bin) return bin;
     }
   };
   try {
     let leaf = await find("leaf");
     if (!leaf || basename(leaf) === "mise") {
-      // Pi may have inherited its PATH before Leaf was installed. A direct
-      // lookup also resolves a mise shim without invoking its install hooks.
       const mise = leaf ?? await find("mise");
       if (!mise) return;
-      const selected = await run(mise, ["which", "leaf"]);
+      const selected = await probe(mise, ["which", "leaf"]);
       if (!isAbsolute(selected)) return;
       leaf = await executable(selected);
     }
-    if (!leaf || basename(leaf) !== "leaf" || !/^leaf \d+\.\d+\.\d+(?:[-+][\w.-]+)?$/.test(await run(leaf, ["--version"]))) return;
-    const webkit = await run(leaf, ["browser", "--check"]);
-    if (isAbsolute(webkit) && basename(webkit) === "leaf-webkit-host" && await executable(webkit)) return leaf;
-  } catch { /* Missing or incompatible Leaf; leave the existing browser path available. */ }
+    if (leaf && basename(leaf) === "leaf" && /^leaf \d+\.\d+\.\d+(?:[-+][\w.-]+)?$/.test(await probe(leaf, ["--version"]))) return leaf;
+  } catch { /* Keep the saved reference and the Pi reader. */ }
 }
 
-/** Open or locate a pane in the anchor's current tab, never by a name alone. */
-export async function openLibrarySplit({ exec, anchor, file, project, node = process.execPath,
-  platform = process.platform, leafPath = findLeaf, wait = delay }: {
-  exec: RexExec; anchor?: string | undefined; file: string; project?: string | undefined; node?: string;
-  platform?: NodeJS.Platform; leafPath?: typeof findLeaf; wait?: typeof delay;
-}) {
-  if (!anchor || platform !== "darwin") return false;
+export async function openDocumentInLeaf({ exec, anchor, file, entry, active, leafPath = findLeaf }:
+  { exec: RexExec; anchor?: string | undefined; file: string; entry: Entry; active: () => boolean;
+    leafPath?: typeof findLeaf }) {
+  if (!anchor || !active()) return false;
+  const bin = await leafPath();
+  if (!bin || !isAbsolute(bin) || !active()) return false;
   const server = await localServer(exec);
-  const source = await inspect(exec, anchor);
-  assertLocal(source, server);
-  const session = source.session_id;
-  const window = source.block.window_id;
-  const id = libraryId(file, project);
-  const label = `Pi Library · ${project ?? "All projects"}`;
-  type Process = { pid: number; name: string };
-  type BlockResults = {
-    program_status: { records: { app: string; id: string; state: string; owner?: Process }[] };
-    process: { child?: Process; foreground?: Process };
-  };
-  const call = <Result = unknown>(method: string, args: object) => api<Result>(exec, method, args, session);
-  const blockCall = <Method extends keyof BlockResults>(block_id: string, method: Method) =>
-    call<BlockResults[Method]>("block.method", { block_id, method });
-
-  async function snapshot() {
-    const state = await view(exec, session);
-    const tab = located(state, source);
-    if (!tab.layers[0]!.blocks!.some(block => block.block_id === anchor)) {
-      throw new Error("Open the Library from a tiled Rex pane.");
-    }
-    const terminals = panes(tab).filter(block => block.block_id !== anchor && block.flavor === shell && block.host_id === server.host_id);
-    return { state, tab, terminals };
-  }
-
-  async function discover(terminals: RexPane[]) {
-    const matching = await Promise.all(terminals.map(async ({ block_id: block, label: name }) => {
-      const status = await blockCall(block, "program_status");
-      const record = status.records.find(record => record.app === libraryApp && record.id === id);
-      if (record && ["working", "idle"].includes(record.state)) {
-        const { child, foreground } = await blockCall(block, "process");
-        if (child && record.owner && [child, foreground].some(proc =>
-          proc?.pid === record.owner!.pid && proc.name === record.owner!.name)) return { block, ready: record.state === "idle" };
-      }
-      // Even a same-label block with no status may still be starting. Never
-      // take it over (or open a duplicate) without knowing what it is.
-      if (name === label && !status.records.some(record => record.app === libraryApp && record.id !== id)) return { block, ready: false };
-    }));
-    const candidates = matching.filter(Boolean);
-    if (candidates.length > 1) throw new Error("Multiple Library panes match; check this Rex tab before retrying.");
-    return candidates[0];
-  }
-
-  // Older Rex servers cannot report a helper's readiness. Don't launch a
-  // split we wouldn't be able to verify even if Leaf works.
-  if (!Array.isArray((await blockCall(anchor, "program_status"))?.records)) return false;
-  let current = await snapshot();
-  let candidate = await discover(current.terminals);
-  let created;
-  if (!candidate) {
-    const leaf = await leafPath();
-    if (!leaf) return false;
-    // Check again after probing Leaf. The revision makes concurrent creates
-    // idempotent but lets a closed pane be reopened with a new operation key.
-    current = await snapshot();
-    candidate = await discover(current.terminals);
-    if (!candidate) {
-      try {
-        const result = await call<{ anchor_id: string; block_ids?: string[] }>("session.new_split", {
-          anchor_id: anchor, direction: "horizontal", side: "after", ratio: 0.55, focus: false,
-          idempotency_key: `pi-library:${window}:${id}:${current.state.revision}`,
-          layout: { block: { flavor: shell, label, options: {
-            shell: "none", command: [node, helper, leaf, file, ...(project ? [project] : [])],
-            exit: { quick_exit_threshold_ms: 0 },
-          } } },
-        });
-        if (result.anchor_id === anchor && result.block_ids?.length === 1 && isId(result.block_ids[0], "block")) {
-          created = result.block_ids[0];
-        }
-      } catch { /* Rex may have placed it anyway. Reconcile; do not reissue the split. */ }
-    }
-  }
-
-  for (let attempt = 0; attempt <= 24; attempt++) {
-    if (candidate?.ready) {
-      const target = await inspect(exec, candidate.block);
-      assertLocal(target, server);
-      if (target.session_id !== session || target.block.window_id !== window || target.block.placement !== "placed") {
-        throw new Error("The Library pane moved; check the Rex tab before retrying.");
-      }
-      await call("session.focus_block", { block_id: candidate.block });
-      const { state, tab } = await snapshot();
-      if (state.active_window_id !== window || tab.focused_block_id !== candidate.block) {
-        throw new Error("Rex did not confirm focus of the Library pane.");
-      }
-      return true;
-    }
-    if (attempt > 0 && created && !current.terminals.some(block => block.block_id === created)) break;
-    if (attempt === 24) break;
-    await wait(250);
-    current = await snapshot();
-    const pending = created ?? candidate?.block;
-    candidate = await discover(current.terminals.filter(block => pending
-      ? block.block_id === pending : block.label === label));
-  }
-  throw new Error("The Library split did not become ready. Check `leaf browser --check` and close any stopped Library pane in Rex before retrying.");
-}
-
-export async function showProjectLibrary({ openSplit, exec, anchor, project, dashboard, active, notify }: {
-  openSplit: () => Promise<boolean>; exec: RexExec; anchor?: string | undefined; project?: string | undefined;
-  dashboard: () => Promise<{ url: string }>; active: () => boolean; notify: (message: string, kind: "info" | "warning") => void;
-}) {
-  if (anchor) {
-    try {
-      if (await openSplit()) {
-        if (active()) notify("Project Library is open in Rex.", "info");
-        return;
-      }
-    } catch {
-      if (active()) notify("Could not open or verify the Rex Library pane. Check the pane and `leaf browser --check` before retrying; trying your browser instead.", "warning");
-    }
-  }
-  if (!active()) return;
-  const server = await dashboard();
-  if (!active()) return;
-  if (anchor) {
-    try {
-      await exec(["open", libraryUrl(server.url, project, true)]);
-      if (active()) notify("Project library opened in your browser.", "info");
-      return;
-    } catch {
-      // Rex's stderr can include the private URL. Never echo it in a warning.
-      if (active()) notify("Rex could not open the forwarded library. Check Remote Control on the viewing Rex app.", "warning");
-    }
-  }
-  if (active()) notify(`Private library link (on this Pi host): ${libraryUrl(server.url, project)}`, "info");
+  const origin = await inspect(exec, anchor);
+  assertLocal(origin, server);
+  if (origin.block.placement !== "placed") return false;
+  const path = materialize(file, entry);
+  const snapshot = await view(exec, origin.session_id);
+  const window = located(snapshot, origin);
+  if (!window.layers[0]?.blocks?.some(block => block.block_id === anchor && block.host_id === server.host_id) || !active()) return false;
+  // No shell, browser, helper server, or focus transfer. Limit resuming to
+  // the same already-verified anchor, not whatever became active meanwhile.
+  const result = await exec(["split", "--json", "-s", origin.session_id, "-b", anchor, "--split=right", "--focus=false",
+    "--shell=none", "--label", `Library · ${entryFilename(entry)}`, "--", bin, "open", path]) as { block_id?: string; block_ids?: string[] };
+  if (!result.block_id && !result.block_ids?.length) throw new Error(`Could not verify a Leaf pane. Read ${documentReference(entry)} in Pi.`);
+  return true;
 }

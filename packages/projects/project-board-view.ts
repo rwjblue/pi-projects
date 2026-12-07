@@ -1,93 +1,142 @@
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import type { Chat } from "@rwjblue/pi-projects-worker/registry";
+import type { ManagedAssignmentView } from "@rwjblue/pi-projects-worker/inspect";
+import { entryFilename, type EntryInfo, type Snapshot, type Task } from "@rwjblue/pi-projects-worker/work";
 import { singleLine } from "./tui-parts.ts";
-import type { Snapshot, Task } from "@rwjblue/pi-projects-worker/work";
 
-export const inboxSections = [
-  { key: "attention", label: "Needs you" },
-  { key: "interrupted", label: "Interrupted" },
-  { key: "ready", label: "Ready to read" },
-  { key: "active", label: "In flight" },
-  { key: "done", label: "Recently done" },
-  { key: "quiet", label: "Quiet chats" },
-  { key: "projects", label: "Projects" },
+export const tabs = ["Tasks", "Library", "Workers"] as const;
+export type Tab = typeof tabs[number];
+export const lanes = [
+  { key: "planned", label: "Planned", short: "Plan" },
+  { key: "in-flight", label: "In Progress", short: "Prog" },
+  { key: "blocked", label: "Blocked", short: "Block" },
+  { key: "done", label: "Done", short: "Done" },
 ] as const;
+export const folders = [
+  { key: "accepted", label: "Accepted plans" },
+  { key: "draft", label: "In flight" },
+  { key: "published", label: "Reports" },
+  { key: "superseded", label: "Superseded plans" },
+] as const;
+export const queues = [
+  { key: "blocked", label: "Blocked", short: "B" },
+  { key: "working", label: "Working", short: "W" },
+  { key: "ready", label: "Ready to read", short: "R" },
+  { key: "done", label: "Done", short: "D" },
+  { key: "idle", label: "Idle", short: "I" },
+] as const;
+export type Ref = { kind: "task" | "chat" | "entry" | "managed"; id: string; project: string; revision?: number };
+export type Item = { key: string; label: string; group: string; ref?: Ref; detail?: string; time?: number; order?: number };
+export const refKey = (ref: Ref) => `${ref.kind}:${ref.id}${ref.revision === undefined ? "" : `@${ref.revision}`}`;
+export const sameRecord = (a: Ref, b: Ref) => a.kind === b.kind && a.id === b.id && a.project === b.project && a.revision === b.revision;
+export const matches = (query: string, ...fields: (string | null | undefined)[]) => {
+  const haystack = fields.join(" ").toLowerCase();
+  return query.toLowerCase().trim().split(/\s+/).every(term => haystack.includes(term));
+};
+export const taskRef = (task: Task): Ref => ({ kind: "task", id: task.id, project: task.project });
+export const entryRef = (entry: EntryInfo): Ref => ({ kind: "entry", id: entry.id, project: entry.project, revision: entry.revision });
+export const chatRef = (chat: Chat & { project: string }): Ref => ({ kind: "chat", id: chat.id, project: chat.project });
+const item = (ref: Ref, label: string, group: string, detail?: string, time?: number, order?: number): Item => ({
+  ref, key: refKey(ref), label, group, ...(detail === undefined ? {} : { detail }), ...(time === undefined ? {} : { time }),
+  ...(order === undefined ? {} : { order }),
+});
 
-type Queue = typeof inboxSections[number]["key"];
-export type Ref = { kind: "worker" | "task" | "entry" | "project"; id: string };
-export type Item = Ref & { title: string; project: string | null; status: string; queue?: Queue };
-export const itemKey = (ref: Ref) => `${ref.kind}:${ref.id}`;
-export const itemType = { entry: "Note", worker: "Chat", task: "Task", project: "Project" };
-
-export function inboxQueues(snapshot: Snapshot, scope: string | undefined, query: string,
-  taskItem: (task: Task) => Item, workerItem: (row: Chat) => Item) {
-  const terms = query.toLowerCase().trim().split(/\s+/).filter(Boolean);
-  const matches = (...fields: (string | null | undefined)[]) => {
-    const haystack = fields.join(" ").toLowerCase();
-    return terms.every(term => haystack.includes(term));
-  };
-  const scoped = (project: string | null) => project !== null && (scope === undefined || project === scope);
-  const queues = inboxSections.map(section => ({ ...section, items: [] as Item[] }));
-  const add = (queue: Queue, item: Item) => queues.find(section => section.key === queue)!.items.push({ ...item, queue });
-  const waiting = new Set<string>();
-  const tasks = new Map(snapshot.tasks.map(task => [task.id, task]));
-  for (const row of snapshot.rows) {
-    const task = row.task && tasks.get(row.task);
-    if (!scoped(row.project) || !matches(row.title, row.project, row.note, row.cwd, row.reportNote, row.id, task ? task.title : null)) continue;
-    const { state } = row;
-    if (state === "needs-you" && row.task && row.reportState === "needs-you") waiting.add(row.task);
-    const hasReport = state === "done" && (row.reportId || row.reportNote);
-    const handoffOnly = row.unreadHandoffs && (state === "idle" || state === "done") && !hasReport;
-    const queue = state === "needs-you" ? "attention" : state === "interrupted" ? "interrupted"
-      : state === "working" || state === "queued" ? "active"
-      : state === "ready" || hasReport || handoffOnly ? "ready" : "quiet";
-    const item = workerItem(row);
-    if (handoffOnly) item.status = "Handoff";
-    else if (hasReport) item.status = "Handback";
-    add(queue, item);
-  }
-  for (const task of [...snapshot.tasks].sort((a, b) => b.updated - a.updated)) {
-    if (!scoped(task.project) || !matches(task.title, task.project, task.nextAction, task.outcome, task.owner, task.verification, task.id)) continue;
-    const item = taskItem(task);
-    // A recorded blocked task is its own record. Only hide a derived
-    // duplicate when the question causing it is itself in this view.
-    if (task.status !== "blocked" && item.status === "blocked" && waiting.has(task.id)) continue;
-    if (item.status === "blocked") add("attention", item);
-    if (item.status === "in-flight") add("active", item);
-    if (item.status === "done") add("done", item);
-  }
-  for (const project of snapshot.projects) {
-    if (scope === undefined && matches(project.name)) add("projects", {
-      kind: "project", id: project.name, title: project.name, project: project.name, status: "Project",
-    });
-  }
-  return queues;
+export function taskItems(snapshot: Snapshot, scope: string | undefined, query: string, reveal?: string) {
+  const questions = new Set(snapshot.rows.flatMap(r => r.task && r.state === "needs-you" ? [r.task] : []));
+  return snapshot.tasks.filter(t => t.project === scope && (reveal === refKey(taskRef(t)) || matches(query,
+    t.label, t.title, t.id, t.outcome, t.owner, t.nextAction, t.blocker, t.verification, t.status, lanes.find(l => l.key === t.status)?.label)))
+    .map(t => item(taskRef(t), `${questions.has(t.id) ? "! " : ""}${t.label} ${t.title}`, t.status,
+      t.blocker || t.nextAction || t.verification || undefined));
 }
 
-/** A viewport anchored to a record, not a rendered line. Headings cost a
- * line but aren't selectable; a window never ends with an orphan heading. */
-export function sectionWindow(items: Item[], cursor: string | undefined, anchor: string | undefined, height: number) {
-  const index = Math.max(0, items.findIndex(item => itemKey(item) === cursor));
-  let start = items.findIndex(item => itemKey(item) === anchor);
-  start = Math.min(index, Math.max(0, start));
-  const costs = items.map((item, i) => 1 + Number(height > 1 && !!item.queue && item.queue !== items[i - 1]?.queue));
-  const cost = (i: number) => costs[i]! + Number(height > 1 && !!items[i]?.queue && costs[i] === 1);
-  let needed = items.length ? cost(start) : 0;
-  for (let i = start + 1; i <= index; i++) needed += costs[i]!;
-  while (needed > height && start < index) {
-    needed += cost(start + 1) - costs[start + 1]! - cost(start);
-    start++;
+export function libraryItems(snapshot: Snapshot, scope: string | undefined, query: string) {
+  return snapshot.library.filter(e => e.project === scope).flatMap(e => {
+    const task = snapshot.tasks.find(t => t.id === e.task && t.project === scope);
+    const label = `${task ? `${task.label} · ` : ""}${entryFilename(e)}`;
+    if (!matches(query, e.title, label, e.source, e.kind, e.status, e.id)) return [];
+    return [item(entryRef(e), label, e.status, `Revision ${e.revision} · ${e.format.toUpperCase()}`)];
+  });
+}
+
+export function workerItems(snapshot: Snapshot, scope: string | undefined, query: string, archived = false) {
+  const projects = new Set(snapshot.projects.filter(p => scope ? p.name === scope : (p.archivedAt != null) === archived).map(p => p.name));
+  const tasks = new Map(snapshot.tasks.filter(t => projects.has(t.project)).map(t => [t.id, t]));
+  const items: Item[] = [];
+  const waiting = new Set<string>();
+  for (const r of snapshot.rows) {
+    if (!r.project || !projects.has(r.project)) continue;
+    const task = r.task ? tasks.get(r.task) : undefined;
+    const handback = r.state === "done" && r.reportState === "done";
+    const handoff = (r.state === "done" || r.state === "idle") && r.unreadHandoffs > 0 && !handback;
+    const group = r.state === "needs-you" || r.state === "interrupted" ? "blocked" : r.state === "working" || r.state === "queued"
+      ? "working" : r.state === "ready" || handoff || handback ? "ready" : r.state;
+    const label = r.state === "needs-you" ? (r.reportState === "needs-you" ? "Question" : "Pi input") : r.state === "interrupted"
+      ? "Interrupted" : r.state === "working" ? "Running" : r.state === "queued" ? "Queued" : handoff ? "Handoff" : handback ? "Handback" : "";
+    if (!matches(query, r.title, r.project, r.note, r.reportNote, r.cwd, r.id, task?.label, task?.title, r.state, label)) continue;
+    if (task && group === "blocked") waiting.add(task.id);
+    const title = `${task ? `${task.label} ` : ""}${r.title}`;
+    items.push(item(chatRef({ ...r, project: r.project }), title, group, label, r.updated,
+      r.state === "interrupted" || r.state === "queued" ? 1 : 0));
   }
-  let end = start;
-  let room = height;
-  while (end < items.length) {
-    const lines = end === start ? cost(end) : costs[end]!;
-    if (lines > room) break;
-    room -= lines;
-    end++;
+  for (const t of tasks.values()) {
+    if (t.status === "blocked" && !waiting.has(t.id) && matches(query, t.label, t.title, t.project, t.blocker, t.nextAction)) {
+      items.push(item(taskRef(t), `${t.label} ${t.title}`, "blocked", "Task blocker", t.updated, 2));
+    }
   }
-  const first = items[start];
-  return { start, end, anchor: first && itemKey(first) };
+  return sortWorkers(items);
+}
+
+export function managedItems(view: ManagedAssignmentView, query: string) {
+  const items = view.runs.filter(r => matches(query, r.title, r.state, r.brief, r.blocker?.note, r.id)).map((r, index) => {
+    const group = ["needs-you", "stopping", "uncertain"].includes(r.state) ? "blocked" : ["started", "prepared", "reserved"].includes(r.state)
+      ? "working" : r.report ? "ready" : "done";
+    const label = r.state === "started" ? "Admitted" : r.state === "needs-you" ? "Question" : r.state;
+    return item({ kind: "managed", id: r.id, project: view.launch }, r.title, group, label, index,
+      r.state === "needs-you" || r.state === "started" ? 0 : 1);
+  });
+  return sortWorkers(items);
+}
+
+function sortWorkers(items: Item[]) {
+  const order = (item: Item) => queues.findIndex(queue => queue.key === item.group);
+  return items.sort((a, b) => order(a) - order(b) || (a.order! - b.order!) ||
+    (a.group === "blocked" ? a.time! - b.time! : b.time! - a.time!) || a.key.localeCompare(b.key));
+}
+
+export function grouped(items: Item[], groups: readonly { key: string; label: string }[], folds: Set<string>, query: string) {
+  return groups.flatMap(({ key, label }) => {
+    const children = items.filter(i => i.group === key);
+    if (query && !children.length) return [];
+    const closed = !query && folds.has(key);
+    return [groupHeader(key, label, children.length, closed), ...(closed ? [] : children)];
+  });
+}
+
+export const groupHeader = (key: string, label: string, count: number, closed: boolean): Item => ({
+  group: key, key: `group:${key}`, label: `${closed ? "+" : "−"} ${label} (${count})`,
+});
+
+/** Keep the selected row and attention rows before filling with nearby rows.
+ * At 24×6 there is room for one blocker and one working row, not their headings. */
+export function workerWindow(list: Item[], selected: number, height: number, anchor: string | undefined) {
+  const window = new Set<number>();
+  if (list[selected]) window.add(selected);
+  for (const group of ["blocked", "working"]) {
+    const row = list.findIndex(i => i.group === group && i.ref);
+    if (row >= 0 && window.size < height && ![...window].some(i => list[i]?.group === group && list[i]?.ref)) window.add(row);
+  }
+  const start = Math.max(0, Math.min(selected, list.findIndex(i => i.key === anchor)));
+  const page = Math.max(1, height - window.size);
+  const first = Math.max(start, selected - page + 1);
+  for (let i = first; i < list.length && window.size < height; i++) window.add(i);
+  for (let i = first - 1; i >= 0 && window.size < height; i--) window.add(i);
+  return { rows: [...window].sort((a, b) => a - b).map(i => list[i]!), anchor: list[first]?.key };
+}
+
+export function listWindow(list: Item[], selected: number, height: number, anchor: string | undefined) {
+  const before = Math.max(0, list.findIndex(i => i.key === anchor));
+  const start = Math.max(0, Math.min(selected, Math.max(before, selected - height + 1)));
+  return { rows: list.slice(start, start + height), anchor: list[start]?.key };
 }
 
 export const fit = (value: string, width: number, pad = false) => truncateToWidth(value, Math.max(0, width), "…", pad);
@@ -102,15 +151,18 @@ export function fitHints(width: number, ...parts: (string | false | undefined)[]
   return line;
 }
 
-export function listRow(item: Item, selected: boolean, width: number, showProject: boolean, here: boolean, handoffs: number) {
-  const title = `${selected ? "›" : " "} ${singleLine(item.title)}`;
-  if (width < 32) return fit(title, width);
-  const role = item.kind === "worker" && here ? "Here" : itemType[item.kind];
-  const status = item.status.replace("in-flight", "In flight").replace(/^[a-z]/, char => char.toUpperCase());
-  const metaWidth = Math.min(24, Math.max(12, Math.floor(width * 0.29)));
-  const meta = fitHints(metaWidth, status, handoffs && status !== "Handoff" ? `H${handoffs}` : width >= 62 && role !== status && role);
-  const projectWidth = showProject && item.kind !== "project" && width >= 42 ? Math.min(16, Math.floor(width * 0.18)) : 0;
-  const labelWidth = width - metaWidth - 2 - (projectWidth ? projectWidth + 2 : 0);
-  const project = projectWidth ? `  ${fit(singleLine(item.project ?? ""), projectWidth, true)}` : "";
-  return `${fit(title, labelWidth, true)}${project}  ${fit(meta, metaWidth)}`;
+export function renderRow(item: Item, selected: boolean, width: number, worker: boolean, showProject: boolean, focus: boolean) {
+  const marker = selected ? focus ? "> " : "· " : "  ";
+  const label = singleLine(item.label);
+  if (!item.ref) return fit(marker + label, width);
+  const meta = singleLine(item.detail ?? "");
+  if (worker && meta && width < 36) {
+    const number = label.match(/^[A-Z0-9]+-\d+\b/)?.[0];
+    return fit(`${marker}${number ?? fit(label, Math.max(5, width - visibleWidth(meta) - 3))} ${meta}`, width);
+  }
+  const project = showProject && width >= 42 ? ` · ${item.ref.project}` : "";
+  const prefix = worker && item.group === "blocked" ? "! " : worker && item.group === "working" ? "● " : "";
+  if (!meta || width < (worker ? 36 : 65)) return fit(marker + prefix + label + project, width);
+  const detail = fit(meta, Math.floor(width * 0.37));
+  return `${fit(marker + prefix + label + project, width - visibleWidth(detail) - 2, true)}  ${detail}`;
 }

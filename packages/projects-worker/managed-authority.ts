@@ -91,16 +91,48 @@ export function createManagedLaunch({ dir, cwd, preset, objective, target, reque
   return openManaged(privateDir, now);
 }
 
-export function openManaged(dir: string, now = Date.now) {
+function openLedger(dir: string, readOnly: boolean) {
   const root = realpathSync(dir);
   const st = lstatSync(root), file = managedLedger(root), dbStat = lstatSync(file);
   if (!process.getuid || !st.isDirectory() || st.uid !== process.getuid() || (st.mode & 0o077) ||
       !dbStat.isFile() || dbStat.nlink !== 1 || dbStat.uid !== st.uid || (dbStat.mode & 0o077)) throw new Error("Managed store must be private.");
-  const db = new DatabaseSync(file);
+  const db = new DatabaseSync(file, { readOnly });
   try {
+    db.exec("PRAGMA busy_timeout=2000; PRAGMA foreign_keys=ON; PRAGMA trusted_schema=OFF;");
     if (db.prepare("PRAGMA application_id").get()?.application_id !== DB_ID) throw new Error("Not a managed assignment store.");
-    db.exec("PRAGMA busy_timeout=2000; PRAGMA foreign_keys=ON;");
   } catch (err) { db.close(); throw err; }
+  return { db, root };
+}
+
+function savedRun(r: Run, scope: WorkerScope, pending: ManagedOperation | undefined) {
+  return { id: r.id, title: r.title, tools: scope.managed.tools,
+    state: r.terminal ?? (r.closed ? pending ? "uncertain" : "stopping" : r.blocker ? "needs-you" :
+      r.started !== null ? "started" : r.prepared !== null ? "prepared" : "reserved"),
+    reason: r.closed, operation: pending ? { id: pending.id, kind: pending.kind } : null,
+    blocker: !r.closed && r.blocker ? JSON.parse(r.blocker) as Blocker : null,
+    report: r.result ? JSON.parse(r.result) as Handback : null };
+}
+
+/** Explicit, existing-only inspection. No host, credentials, run operations or
+ * Durable transcript opener are reachable from this projection. */
+export function readManagedAssignment(dir: string) {
+  const { db, root } = openLedger(dir, true);
+  try {
+    db.exec("BEGIN;");
+    const launch = JSON.parse(db.prepare("SELECT config FROM launch WHERE id=1").get()!.config as string) as Launch;
+    const ops = db.prepare("SELECT id,kind,detail FROM operations WHERE run=? AND finished IS NULL");
+    const runs = (db.prepare("SELECT * FROM runs ORDER BY rowid LIMIT ?").all(maxRuns) as Run[]).map(r => {
+      const scope = JSON.parse(r.scope) as WorkerScope;
+      const command = JSON.parse(r.command) as WorkerCommand<"dispatch">;
+      return { ...savedRun(r, scope, ops.get(r.id) as ManagedOperation | undefined), brief: command.data.text };
+    });
+    return { dir: root, launch: launch.id, cwd: launch.cwd, expires: launch.expires, preset: launch.preset, runs };
+  } finally { db.close(); }
+}
+export type ManagedAssignmentView = ReturnType<typeof readManagedAssignment>;
+
+export function openManaged(dir: string, now = Date.now) {
+  const { db, root } = openLedger(dir, false);
   const sql = (s: string) => db.prepare(s);
   function tx<T>(run: () => T): T {
     db.exec("BEGIN IMMEDIATE;");
@@ -302,14 +334,7 @@ export function openManaged(dir: string, now = Date.now) {
     },
     status({ active = false, id }: { active?: boolean; id?: string } = {}) {
       const rows = id ? [row(id)] : sql(active ? "SELECT * FROM runs WHERE terminal IS NULL ORDER BY rowid" : "SELECT * FROM runs ORDER BY rowid").all() as Run[];
-      return rows.map(r => {
-        const pending = unsettled(r.id);
-        return { id: r.id, title: r.title, tools: worker(r.id).scope.managed.tools,
-          state: r.terminal ?? (r.closed ? pending ? "uncertain" : "stopping" : r.blocker ? "needs-you" : r.started !== null ? "started" : r.prepared !== null ? "prepared" : "reserved"),
-          reason: r.closed, operation: pending ? { id: pending.id, kind: pending.kind } : null,
-          blocker: !r.closed && r.blocker ? JSON.parse(r.blocker) as Blocker : null,
-          report: r.result ? JSON.parse(r.result) as Handback : null };
-      });
+      return rows.map(r => savedRun(r, worker(r.id).scope, unsettled(r.id)));
     },
   };
 }

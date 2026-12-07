@@ -3,8 +3,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { openRegistry } from "./registry.ts";
 import { DatabaseSync } from "node:sqlite";
+import { openRegistry, upgradeRegistry } from "./registry.ts";
 
 function fixture(t) {
   const dir = mkdtempSync(join(tmpdir(), "pi-project-handoffs-"));
@@ -93,14 +93,22 @@ test("sender attachment and confirmed recipient are checked again at send time",
   assert.equal(store.get("release").unreadHandoffs, 0);
 });
 
-test("opening an existing registry adds the handoff table without changing membership", (t) => {
-  const { file } = fixture(t);
-  const db = new DatabaseSync(file);
-  try { db.exec("DROP TABLE handoffs"); } finally { db.close(); }
+test("upgrading a PRD1 board that predates handoffs preserves membership", t => {
+  const dir = mkdtempSync(join(tmpdir(), "projects-old-handoffs-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, "board.sqlite");
+  const initial = openRegistry({ file });
+  initial.createProject("release", { id: "release", path: "/example/log.jsonl", cwd: dir, title: "Coordinator" });
+  initial.close();
+  const old = new DatabaseSync(file);
+  try { old.exec("DROP TABLE handoffs; PRAGMA application_id=0x50524431; PRAGMA user_version=0;"); }
+  finally { old.close(); }
+  upgradeRegistry(join(dir, "backup.sqlite"), { file });
   const migrated = openRegistry({ file });
   try {
     assert.equal(migrated.get("release").project, "release");
     assert.equal(migrated.get("release").unreadHandoffs, 0);
+    migrated.claim({ id: "standalone", owner: "standalone", pid: process.pid, cwd: dir, path: "/example/standalone.jsonl", title: "Review" });
     migrated.handoffs.send({ sender: "standalone", owner: "standalone", project: "release", note: "After upgrade" });
     assert.equal(migrated.get("release").unreadHandoffs, 1);
   } finally { migrated.close(); }

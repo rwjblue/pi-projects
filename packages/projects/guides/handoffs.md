@@ -2,7 +2,7 @@
 
 A saved Pi chat in another project—or in no project at all—can send a
 question or result to an ordinary project coordinator without joining.
-To find a project slug, open `/projects` and use **Tab** to switch scope.
+To find a project slug, open `/projects` and use **s** to switch projects.
 Handoffs are local to the ordinary registry and never enter a verified
 worker launch.
 
@@ -10,7 +10,7 @@ worker launch.
 /project send release The audit is ready. One change needs a decision.
 ```
 
-Open `/project inbox`, or press **h** in `/projects` for **this chat’s**
+Open `/projects inbox`, or choose **Actions → My handoffs** in `/projects` for **this chat’s**
 inbox, regardless of which row is selected. **Enter** reads, **PgUp/PgDn**
 page through long messages, and **Tab** switches between Inbox and Sent.
 **r** opens a reply to the original sender; submitting the editor sends
@@ -25,4 +25,4 @@ prompt in that chat includes up to eight new handoffs; later prompts pick
 up the rest. Delivery is tracked per conversation branch. Opening a
 handoff in Inbox clears its unread badge; it still reaches the conversation.
 Sending one doesn't wake the recipient, grant permission, or share either
-chat's transcript. The browser shows counts; read and reply in Pi.
+chat's transcript. Read and reply in Pi.

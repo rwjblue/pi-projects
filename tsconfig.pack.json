@@ -1,11 +1,6 @@
 {
   "extends": "./tsconfig.json",
   "compilerOptions": {
-    "lib": [
-      "ES2024",
-      "DOM",
-      "DOM.Iterable"
-    ],
     "noEmit": false,
     "noEmitOnError": true,
     "declaration": true,
@@ -15,7 +10,6 @@
   },
   "include": [
     "packages/projects/*.ts",
-    "packages/projects/dashboard/*.ts",
     "packages/projects-worker/*.ts"
   ],
   "exclude": ["**/*.test.ts", "**/*-fixture.ts"]

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { boardSelection, groupBoard, sidebarLines } from "./board-view.ts";
+import { boardSelection, groupBoard } from "./board-view.ts";
 
 const row = (id, state, project = "release", note = null) =>
   ({ id, title: id, state, project, note, cwd: "/fixtures/server" });
@@ -31,16 +31,6 @@ test("search can combine checkout and report terms without changing scope counts
   const [group] = groupBoard(rows, { project: "release", query: "server PREVIEW" });
   assert.equal(group.total, 2);
   assert.deepEqual(group.rows.map(({ id }) => id), ["rollout"]);
-});
-
-test("a small Rex split prioritizes blockers, including tasks without workers", () => {
-  const rows = [row("Old result", "done"), row("Build review", "ready"), row("Staging audit", "needs-you")]
-    .map((r) => ({ ...r, unreadHandoffs: 0, task: null, reportState: null }));
-  const tasks = [{ id: "task", title: "Pick a release channel", project: "release", status: "blocked" }];
-  const lines = sidebarLines(rows, tasks, "release", 5);
-  assert.deepEqual(lines, ["Pi Projects · release", "?2  !0  R1  W0", "? Staging audit", "? Pick a release channel · task",
-    "/projects · b blockers · r results"]);
-  assert.deepEqual(sidebarLines(rows, tasks, "release", 2), lines.slice(0, 2));
 });
 
 test("selection survives regrouping and falls back to the nearest row when filtered out", () => {

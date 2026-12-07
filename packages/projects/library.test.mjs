@@ -1,180 +1,96 @@
 import assert from "node:assert/strict";
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
-import { findLeaf, openLibrarySplit, showProjectLibrary } from "./library.ts";
-import { libraryApp, libraryId } from "./library-pane.ts";
+import test from "node:test";
+import { findLeaf, materialize, openDocumentInLeaf } from "./library.ts";
+import { publicationTurn } from "./publication.ts";
 
 const rexId = (kind, n) => `${kind}:00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
-const session = rexId("session", 1), window = rexId("window", 1), otherWindow = rexId("window", 2);
-const anchor = rexId("block", 1);
-const shell = "com.superlogical.terminal.shell";
-const file = "/scratch/registry/board.sqlite";
+const session = rexId("session", 1), window = rexId("window", 1), anchor = rexId("block", 1);
+const html = { id: rexId("entry", 1).slice(6), project: "docs", title: "../../Layout.html", revision: 1,
+  format: "html", body: "<!doctype html><h1>Layout proof</h1>", fallback: "Layout proof" };
 
-function fixture() {
-  const host_id = "local-host";
-  const blocks = new Map([[anchor, { block_id: anchor, window_id: window, host_id, flavor: shell }]]);
-  let revision = 0, focus = anchor, next = 2;
-  const creates = [], focuses = [];
-  const operations = new Map();
-  const flags = { dead: false, lostReply: false, invalidProcess: false, remote: false };
-  const block = (id) => blocks.get(id);
-  function tab(window_id) {
-    const nodes = [...blocks.values()].filter(block => block.window_id === window_id);
-    const layout = nodes.map(({ block_id }) => ({ block_id })).reduce((before, after) => ({ split: { before, after } }));
-    return { window_id, focused_block_id: focus, layers: [{ kind: "tiled", layout, blocks: nodes }] };
-  }
-  const exec = async (args) => {
-    if (args[0] === "whoami") return { endpoint: flags.remote ? "tcp://host" : "unix:///scratch/rex.sock", host_id };
-    if (args[0] === "block") {
-      const state = block(args.at(-1));
-      assert.ok(state);
-      return { session_id: session, block: { ...state, placement: "placed" } };
-    }
-    assert.deepEqual(args.slice(0, 4), ["api", "call", "-s", session]);
-    const method = args[4];
-    const { block_id, ...data } = JSON.parse(args[5]);
-    if (method === "session.view") {
-      return { session_id: session, active_window_id: window, revision,
-        windows: [...new Set([...blocks.values()].map(b => b.window_id))].map(tab) };
-    }
-    if (method === "block.method") {
-      const pane = block(block_id);
-      assert.ok(pane);
-      if (data.method === "process") return { child: flags.invalidProcess ? null : { name: "node", pid: 23 } };
-      assert.equal(data.method, "program_status");
-      return { records: pane.marker ? [{ id: pane.marker, app: libraryApp, state: "idle", owner: { name: "node", pid: 23 } }] : [] };
-    }
-    if (method === "session.focus_block") {
-      assert.equal(block(block_id)?.window_id, window);
-      focus = block_id;
-      focuses.push(block_id);
-      return {};
-    }
-    assert.equal(method, "session.new_split");
-    if (operations.has(data.idempotency_key)) return operations.get(data.idempotency_key);
-    creates.push(data);
-    const id = rexId("block", next++);
-    const { label, options } = data.layout.block;
-    if (!flags.dead) blocks.set(id, { block_id: id, window_id: window, host_id, flavor: shell, label,
-      marker: libraryId(options.command[3], options.command[4]) });
-    revision++;
-    const result = { anchor_id: anchor, block_ids: [id] };
-    operations.set(data.idempotency_key, result);
-    if (flags.lostReply) throw new Error("Timed out after creating the split");
-    return result;
-  };
-  const open = (project, extra = {}) => openLibrarySplit({ exec, anchor, file, project, platform: "darwin", node: "/path/to/node",
-    leafPath: async () => "/path/to/leaf", wait: async () => {}, ...extra });
-  return { open, creates, focuses, flags, block, move: (id) => { block(id).window_id = otherWindow; revision++; },
-    close: (id) => { blocks.delete(id); revision++; } };
+function fixture(t) {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "projects-documents-")));
+  t.after(() => rmSync(dir, { force: true, recursive: true }));
+  const file = join(dir, "board.sqlite");
+  return { dir, file };
 }
 
-test("opens and reuses a right split in this tab, independently for project and all", async () => {
-  const { open, creates, focuses, block, close, move } = fixture();
-  assert.equal(await open("release"), true);
-  const { anchor_id, direction, side, ratio, focus, layout } = creates[0];
-  assert.deepEqual({ anchor_id, direction, side, ratio, focus }, { anchor_id: anchor, direction: "horizontal", side: "after", ratio: 0.55, focus: false });
-  const { label, flavor, options } = layout.block;
-  assert.equal(label, "Pi Library · release");
-  assert.equal(flavor, shell);
-  assert.equal(options.shell, "none");
-  assert.match(options.command[1], /[/\\]library-pane\.ts$/);
-  assert.deepEqual(options.command.slice(2), ["/path/to/leaf", file, "release"]);
-  assert.equal(options.env, undefined);
-  assert.doesNotMatch(JSON.stringify(creates), /https?:\/\/|Bearer/);
-
-  const release = focuses.at(-1);
-  block(release).label = "Renamed by the user";
-  assert.equal(await open("release"), true);
-  assert.equal(focuses.at(-1), release);
-  assert.equal(creates.length, 1);
-  assert.equal(await open(), true);
-  const all = focuses.at(-1);
-  assert.notEqual(all, release);
-  assert.equal(creates[1].layout.block.label, "Pi Library · All projects");
-  assert.equal(await open(), true);
-  assert.equal(focuses.at(-1), all);
-  assert.equal(creates.length, 2);
-  close(all);
-  assert.equal(await open(), true);
-  assert.notEqual(focuses.at(-1), all);
-  move(release);
-  assert.equal(await open("release"), true);
-  assert.notEqual(focuses.at(-1), release);
-  assert.equal(creates.length, 4);
+const unix = { skip: process.platform === "win32" };
+test("viewer copies are stable, private, immutable, and reject unsafe paths/content", unix, t => {
+  const { dir, file } = fixture(t);
+  const path = materialize(file, html);
+  assert.equal(path, join(dir, "documents", html.id, "1", "layout-html.html"));
+  assert.equal(lstatSync(path).mode & 0o777, 0o600);
+  assert.equal(readFileSync(path, "utf8"), html.body);
+  assert.equal(materialize(file, html), path);
+  assert.throws(() => materialize(file, { ...html, body: "Different bytes" }), /not the saved/);
+  assert.throws(() => materialize(file, { ...html, revision: 2, body: "<script>unsafe</script>" }), /static HTML/);
+  assert.throws(() => materialize(file, { ...html, id: "../../escape" }), /Cannot materialize/);
+  rmSync(path);
+  const unrelated = join(dir, "unrelated");
+  writeFileSync(unrelated, html.body, { mode: 0o600 });
+  symlinkSync(unrelated, path);
+  assert.throws(() => materialize(file, html));
+  assert.equal(readFileSync(unrelated, "utf8"), html.body);
+  symlinkSync(dir, join(dir, "documents", html.id, "2"));
+  assert.throws(() => materialize(file, { ...html, revision: 2 }), /private, local directories/);
 });
 
-test("reconciles a lost creation reply, never focusing a stopped or unverified process", async () => {
-  const { open, creates, focuses, flags } = fixture();
-  flags.lostReply = true;
-  assert.equal(await open("release"), true);
-  const first = focuses[0];
-  flags.invalidProcess = true;
-  await assert.rejects(open("release"), /did not become ready/);
-  assert.deepEqual(focuses, [first]);
-  assert.equal(creates.length, 1);
-  await assert.rejects(open("different", { leafPath: async () => { throw new Error("no install"); } }), /no install/);
-  flags.invalidProcess = false;
-  flags.dead = true;
-  await assert.rejects(open("different"), /did not become ready/);
-  assert.equal(creates.length, 2, "one new split attempt, not a blind retry");
+test("Leaf opens only a direct local file with focus=false and a live local anchor", unix, async t => {
+  const { dir, file } = fixture(t);
+  let remote = false, active = true;
+  const created = [];
+  const pane = { block_id: anchor, placement: "placed", window_id: window, host_id: "host", flavor: "com.superlogical.terminal.shell" };
+  const exec = async args => {
+    if (args[0] === "whoami") return { endpoint: "unix:///fixture.sock", host_id: "host" };
+    if (args[0] === "block") return { session_id: session, block: { ...pane, host_id: remote ? "remote" : "host" } };
+    if (args[0] === "api") return { session_id: session, revision: 1, active_window_id: window,
+      windows: [{ window_id: window, focused_block_id: anchor, layers: [{ kind: "tiled", layout: { block_id: anchor }, blocks: [pane] }] }] };
+    assert.equal(args[0], "split");
+    created.push(args);
+    return { block_id: rexId("block", 3) };
+  };
+  const open = options => openDocumentInLeaf({ exec, anchor, file, entry: html, leafPath: async () => "/opt/bin/leaf", active: () => active,
+    ...options });
+  assert.equal(await open({ leafPath: async () => undefined }), false);
+  assert.equal(existsSync(join(dir, "documents")), false);
+  remote = true;
+  await assert.rejects(open(), /remote/);
+  remote = false;
+  assert.equal(await open({ leafPath: async () => { active = false; return "/opt/bin/leaf"; } }), false);
+  active = true;
+  assert.equal(await open(), true);
+  assert.equal(created.length, 1);
+  const [args] = created;
+  assert.ok(args.includes("--focus=false") && args.includes("--shell=none"));
+  assert.deepEqual(args.slice(-3), ["/opt/bin/leaf", "open", materialize(file, html)]);
 });
 
-test("falls back without starting anything outside local macOS Rex with usable Leaf", async () => {
-  const { open, flags, creates } = fixture();
-  assert.equal(await open(undefined, { platform: "linux" }), false);
-  assert.equal(await open(undefined, { anchor: undefined }), false);
-  assert.equal(await open(undefined, { leafPath: async () => undefined }), false);
-  flags.remote = true;
-  await assert.rejects(open(), /local Rex/);
-  assert.deepEqual(creates, []);
-});
-
-test("only a compatible Leaf is selected and a PATH collision is not bypassed", { skip: process.platform === "win32" }, async (t) => {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), "pi-leaf-path-")));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const leaf = join(dir, "leaf"), helper = join(dir, "leaf-webkit-host");
-  const script = (path, content) => { writeFileSync(path, `#!/bin/sh\n${content}\n`); chmodSync(path, 0o700); };
-  const env = { PATH: dir };
-  assert.equal(await findLeaf(env), undefined);
-  script(leaf, "echo 'Leaf by Other Vendor'");
-  assert.equal(await findLeaf(env), undefined);
-  script(leaf, `case "$*" in\n  --version) echo 'leaf 0.20.3';;\n  'browser --check') echo '${helper}';;\nesac`);
-  assert.equal(await findLeaf(env), undefined);
-  script(helper, "exit 0");
-  assert.equal(await findLeaf(env), leaf);
+test("Leaf path detection needs only the document reader, not WebKit", unix, async t => {
+  const { dir } = fixture(t);
   const bin = join(dir, "bin");
-  const alias = join(bin, "mise");
-  const shim = join(bin, "leaf");
   mkdirSync(bin);
-  const inherited = { PATH: bin };
-  script(alias, `if [ "$*" = "which leaf" ]; then echo '${leaf}'; else exit 1; fi`);
-  assert.equal(await findLeaf(inherited), leaf, "a pre-install PATH can resolve Leaf through mise");
-  symlinkSync(alias, shim);
-  assert.equal(await findLeaf(inherited), leaf, "the shim is not the executable passed to Rex");
-  rmSync(shim);
-  script(shim, "echo 'Leaf by Other Vendor'");
-  assert.equal(await findLeaf(inherited), undefined, "an unrelated Leaf on PATH takes precedence");
+  const leaf = join(bin, "leaf");
+  writeFileSync(leaf, '#!/bin/sh\nif [ "$1" = --version ]; then echo "leaf 0.20.3"; else exit 9; fi\n', { mode: 0o700 });
+  assert.equal(await findLeaf({ PATH: bin }), leaf);
+  assert.equal(await findLeaf({ PATH: "." }), undefined);
 });
 
-test("keeps Rex forwarding and the private link as fallbacks without echoing Rex errors", async () => {
-  const notices = [], args = [];
-  const url = "http://127.0.0.1:1234/#private-fragment";
-  let servers = 0;
-  const options = { openSplit: async () => true, active: () => true, anchor, project: "release",
-    exec: async (command) => { args.push(command); },
-    dashboard: async () => { servers++; return { url }; }, notify: (text, type) => notices.push({ text, type }) };
-  await showProjectLibrary(options);
-  assert.equal(servers, 0);
-  assert.deepEqual(args, []);
-  await showProjectLibrary({ ...options, openSplit: async () => false });
-  assert.deepEqual(args, [["open", "http://localhost:1234/?view=library&project=release#private-fragment"]]);
-  await showProjectLibrary({ ...options, openSplit: async () => { throw new Error("split failed"); },
-    exec: async () => { throw new Error(`Rex could not open ${url}`); } });
-  assert.ok(notices.every(n => n.type !== "warning" || !n.text.includes("private-fragment")));
-  assert.match(notices.at(-1).text, /Private library link.*127\.0\.0\.1.*#private-fragment/);
-  await showProjectLibrary({ ...options, anchor: undefined, openSplit: async () => assert.fail("non-Rex split") });
-  assert.match(notices.at(-1).text, /Private library link/);
+test("publication must originate in idle interactive or RPC input, not a user-shaped background turn", () => {
+  const turn = publicationTurn();
+  for (const [source, messageType, idle, human] of [["rpc", "user", true, true], ["interactive", "user", true, true],
+    ["extension", "user", true, false], ["interactive", "custom", true, false], ["interactive", "user", false, false]]) {
+    turn.input({ source, text: "Save a plan" }, idle);
+    turn.start({ messageType, prompt: "Save a plan" });
+    assert.equal(turn.human(), human);
+    turn.start({ messageType: "user", prompt: "Save a plan" });
+    assert.equal(turn.human(), false, "one input cannot grant a second turn");
+  }
+  turn.input({ source: "interactive", text: "Different prompt" }, true);
+  turn.start({ messageType: "user", prompt: "Save a plan" });
+  assert.equal(turn.human(), false);
+  turn.reset();
 });
