@@ -5,7 +5,7 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-## [0.3.0] - 2026-12-07
+## [0.3.1] - 2026-12-07
 
 ### Added
 
@@ -20,7 +20,7 @@ Versions follow [Semantic Versioning](https://semver.org/).
   cards with stable IDs, review saved file revisions, and read Markdown or
   static HTML in Leaf without running a dashboard. For an existing ordinary
   registry, stop all old Projects sessions and sidecars, then follow the
-  [offline upgrade and backup steps](https://github.com/rwjblue/pi-projects/blob/v0.3.0/packages/projects/guides/storage.md#upgrade-an-existing-registry).
+  [offline upgrade and backup steps](https://github.com/rwjblue/pi-projects/blob/v0.3.1/packages/projects/guides/storage.md#upgrade-an-existing-registry).
   `/project` remains a deprecated alias.
   ([#11](https://github.com/rwjblue/pi-projects/pull/11))
 
@@ -29,6 +29,8 @@ Versions follow [Semantic Versioning](https://semver.org/).
   commands or Inspect for read-only work; workers no longer ask for routine
   approvals. Previous worker histories stay on disk and aren't imported.
   ([#9](https://github.com/rwjblue/pi-projects/pull/9))
+
+The `v0.3.0` tag did not publish. This is the first npm release after `0.2.0`.
 
 ## [0.2.0] - 2026-12-06
 
@@ -59,8 +61,8 @@ Versions follow [Semantic Versioning](https://semver.org/).
 - Use the board and manual chats on Windows. To delegate to local workers, run
   Pi on macOS or Linux. ([#1](https://github.com/rwjblue/pi-projects/pull/1))
 
-[unreleased]: https://github.com/rwjblue/pi-projects/compare/v0.3.0...HEAD
-[0.3.0]: https://github.com/rwjblue/pi-projects/compare/v0.2.0...v0.3.0
+[unreleased]: https://github.com/rwjblue/pi-projects/compare/v0.3.1...HEAD
+[0.3.1]: https://github.com/rwjblue/pi-projects/compare/v0.2.0...v0.3.1
 [0.2.0]: https://github.com/rwjblue/pi-projects/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/rwjblue/pi-projects/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/rwjblue/pi-projects/tree/v0.1.0

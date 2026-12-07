@@ -1,7 +1,7 @@
 {
   "name": "@rwjblue/pi-projects-worker",
   "description": "Verified coordinator and Durable worker host for Pi Projects",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "private": true,
   "type": "module",
   "license": "MIT",
