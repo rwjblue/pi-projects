@@ -5,11 +5,20 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- See settled worker reports automatically in an open launch coordinator.
+  If you close it, it can't be resumed; use `pi-projects status --store DIR`
+  to check results and any pending blockers.
+  ([#8](https://github.com/rwjblue/pi-projects/pull/8), [#9](https://github.com/rwjblue/pi-projects/pull/9))
+
 ### Changed
 
-- Run workers with `pi-projects launch`. Choose Local tools or Inspect once;
-  workers execute and verify without routine approvals. Ordinary project
-  chats no longer launch workers. ([#9](https://github.com/rwjblue/pi-projects/pull/9))
+- If you run workers from an ordinary project chat today, start a coordinator
+  with `pi-projects launch` instead. Choose Local tools for edits and shell
+  commands or Inspect for read-only work; workers no longer ask for routine
+  approvals. Previous worker histories stay on disk and aren't imported.
+  ([#9](https://github.com/rwjblue/pi-projects/pull/9))
 
 ## [0.2.0] - 2026-12-06
 
