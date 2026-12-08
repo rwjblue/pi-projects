@@ -67,8 +67,11 @@ in place of `pi-projects` for the published package.
 
 ### Replaced commands
 
-Use `/projects` in Pi in place of the old sidebar, `--watch`, or `--web`.
-The old singular `/project` spelling is a deprecated alias. Use
+Before upgrading, replace `/project` with `/projects` in saved commands and
+macros. Pi may treat unknown commands as prompts, so don't use old shortcuts
+for private text.
+
+Use `/projects` in Pi in place of the old sidebar (`--watch` or `--web`) and
 `/projects library` for saved files. `pi-projects --json` and single-shot
 terminal inspection are still available.
 

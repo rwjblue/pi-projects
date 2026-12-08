@@ -210,7 +210,7 @@ export default function projects(pi: ExtensionAPI) {
     const project = store.project(slug);
     const coordinator = project && store.get(project.coordinator);
     if (!coordinator) throw new Error(`No project named ${slug}.`);
-    if (project.archivedAt != null) throw new Error(`This project is archived. Use /project reopen ${slug}.`);
+    if (project.archivedAt != null) throw new Error(`This project is archived. Use /projects reopen ${slug}.`);
     return coordinator;
   }
 
@@ -426,7 +426,7 @@ export default function projects(pi: ExtensionAPI) {
     }),
     executionMode: "sequential",
     async execute(key, address, signal, _update, ctx) {
-      if (ctx.mode !== "tui") throw new Error("Open Pi's terminal UI to approve a handoff, or send it explicitly with /project send.");
+      if (ctx.mode !== "tui") throw new Error("Open Pi's terminal UI to approve a handoff, or send it explicitly with /projects send.");
       savedTranscript(ctx.sessionManager.getSessionFile());
       const store = requireStore();
       const spec = { ...address, sender: id, owner, key };
@@ -769,5 +769,4 @@ export default function projects(pi: ExtensionAPI) {
   };
 
   pi.registerCommand("projects", { description: "Open Tasks, Library, and Workers", getArgumentCompletions: completions, handler });
-  pi.registerCommand("project", { description: "Deprecated alias for /projects", getArgumentCompletions: completions, handler });
 }

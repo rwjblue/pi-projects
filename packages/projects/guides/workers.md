@@ -91,7 +91,7 @@ arbitrate with coordinator edits, separate launches, or other processes.
 Quit with `/quit` or close the terminal. Admitted workers can finish while
 detached until their original expiry. Answers and steering don't extend it.
 The coordinator is in memory: there is no Rex reopen, Pi resume, reload, or
-`/project create` path back in. To change the assignment or destination,
+`/projects create` path back in. To change the assignment or destination,
 revoke the old launch and use a new store. Projects won't load old context,
 worker reports, or handoffs into that session. This doesn't stop you from
 re-entering text or prevent tool reads or shell egress.

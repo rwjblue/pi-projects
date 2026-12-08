@@ -186,7 +186,7 @@ try {
   assert.equal(rows.find(r => r.title === "Writer").report, null);
   await eventually(async () => (await state(oldDir)).workers.find(r => r.title === "Will fail")?.state === "stopped", "Failed run did not settle as stopped");
   await eventually(() => local.output().includes("Coordinator turn finished."), "Local coordinator did not settle");
-  local.stdin.write(`/reload\n/resume\n/switch\n/project create take-over\n/project worker new\n/project join old\n!touch ${marker}\n!!touch ${marker}\n`);
+  local.stdin.write(`/reload\n/resume\n/switch\n/projects create take-over\n/projects worker new\n/projects join old\n!touch ${marker}\n!!touch ${marker}\n`);
   await eventually(() => local.output().match(/Unsupported entry or shell escape/g)?.length === 8, "Unverified Pi entries were not all refused");
   assert.equal(existsSync(marker), false);
   local.stdin.write("Check settled evidence\n");
