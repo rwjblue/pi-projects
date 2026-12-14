@@ -34,6 +34,7 @@ jobs:
           version: '2026.12.2'
           cache: true
           mise_env: ${{ matrix.node == '22.19.0' && 'node22' || '' }}
+      - run: mise tasks validate
       - run: npm ci --ignore-scripts
       - run: npm run typecheck
       - run: npm run test:release
@@ -41,6 +42,13 @@ jobs:
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
       - run: cargo build --bin projects
+      - name: Smoke-test standalone projects binary (CLI, skill, stdio MCP)
+        run: |
+          if [[ "${RUNNER_OS}" == "Windows" ]]; then
+            node scripts/smoke-extracted-binary.ts target/debug/projects.exe
+          else
+            node scripts/smoke-extracted-binary.ts target/debug/projects
+          fi
       - run: npm test --workspace @rwjblue/pi-projects
       - run: npm install --prefix .pi-cli --ignore-scripts --no-package-lock "@earendil-works/pi-coding-agent@$PI_VERSION"
       - run: node packages/projects/test/coordinator-resume-smoke.mjs "$PI_CLI"

@@ -1,11 +1,20 @@
 # Release Pi Projects
 
-Push a protected version tag to publish. That tag is the release approval.
-The release workflow tests the tagged commit, stages both workspaces as
-JavaScript with declarations, and checks the resulting tarballs. The publish
-job uploads those exact tarballs to npm with provenance; it doesn't compile.
-The GitHub release comes from the changelog. To stage tarballs locally, run
-`npm run pack:release -- dist` rather than packing the private source workspaces.
+Push a protected version tag (`vX.Y.Z`) to publish. That tag is the release
+approval. The release workflow builds and smoke-tests standalone native
+`projects` archives for macOS arm64 (`projects-vX.Y.Z-macos-arm64.tar.gz`) and
+Linux x64 (`projects-vX.Y.Z-linux-x64.tar.gz`) alongside the thin
+`@rwjblue/pi-projects` npm tarball (which also bundles the discoverable
+`skills/projects/SKILL.md` stub), attests build provenance, publishes the
+GitHub Release + `SHA256SUMS.txt`, and publishes `@rwjblue/pi-projects` to npm
+with Trusted Publishing.
+
+To stage artifacts locally without publishing:
+
+- Standalone binary archive + extracted CLI/skill/MCP smoke:
+  `mise run release:stage`
+- Thin Pi npm tarball:
+  `mise exec -- npm run pack:release -- dist`
 
 ## Prepare a release
 
@@ -20,61 +29,52 @@ Use the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) headings
 Added, Changed, Deprecated, Removed, Fixed, and Security; omit empty headings.
 End each bullet with a full Markdown link to the PR that made the change,
 so the link works outside GitHub too. Add the link once the PR has a number.
-A single user-visible change can link to more than one PR.
 
-Example syntax:
-
-```markdown
-- Reopen a saved worker without starting a new conversation. ([#123](https://github.com/example/repo/pull/123))
-```
-
-CI checks for a PR link on each bullet. Review the wording and check that
-the links point to the PRs that made the change.
-
-1. From a clean checkout, run `mise install --locked`, then
-   `mise exec -- npm run release:prepare -- X.Y.Z`. Use the default
-   [mise toolchain](mise.toml) and its bundled npm; the Node 22 environment
-   is for compatibility testing only.
-   It moves Unreleased into a dated entry, updates the compare links, and
-   updates the package versions, exact worker pin,
-   and lockfile. Use a stable SemVer version. Review the wording; edit the
-   generated date if the release shifts to another day.
-2. Open a PR for the changelog and version bump. Merge after CI passes.
-3. When ready to publish, tag the merged commit on `main` as `vX.Y.Z` and push
-   **just that tag**. For example, after fetching, check that `main@origin`
-   is your release commit, then run:
-
+1. From a clean checkout on `main`, run:
+   ```sh
+   mise install --locked
+   mise tasks validate
+   mise run check
+   mise run test
+   mise run release:stage
+   ```
+2. Bump the Rust CLI (`Cargo.toml` / `Cargo.lock`), `@rwjblue/pi-projects`
+   (`packages/projects/package.json` / `package-lock.json`), and changelog in
+   lockstep:
+   ```sh
+   mise exec -- npm run release:prepare -- X.Y.Z
+   ```
+   Review `packages/projects/CHANGELOG.md` and `Cargo.toml` / `package.json`.
+3. Open a PR for the changelog and version bump. Wait for all CI checks to pass
+   and merge to `main`.
+4. Only after explicit human approval to release, tag the merged commit on
+   `main` as `vX.Y.Z` and push **just that tag**:
    ```sh
    jj tag set --revision main@origin vX.Y.Z
    jj git push --remote origin --tag vX.Y.Z
    ```
-
-   Check the **Release** workflow in Actions. It publishes the worker first, confirms its exact version and integrity are public, then publishes Projects.
-4. Verify [npm provenance](https://docs.npmjs.com/generating-provenance-statements/)
-   against the tag and test a clean public-registry install before changing
-   any live defaults. The GitHub release notes come from that version's
-   changelog entry; they aren't generated from commit subjects.
+   Check the **Release** workflow in GitHub Actions. It stages and verifies the
+   Linux x64 and macOS arm64 binary archives + `@rwjblue/pi-projects` tarball,
+   creates the GitHub Release (for `mise` installs), and then publishes
+   `@rwjblue/pi-projects` to npm.
+5. Verify the GitHub Release assets (`projects-vX.Y.Z-macos-arm64.tar.gz`,
+   `projects-vX.Y.Z-linux-x64.tar.gz`, `SHA256SUMS.txt`) and
+   [npm provenance](https://docs.npmjs.com/generating-provenance-statements/)
+   before updating live installs.
 
 ## One-time setup after bootstrap
 
-- Protect `main`. For tags matching `v[0-9]*`, let the repository owner and
-  collaborators with write access create tags. These personal repositories
-  have no separate Maintain role; grant write access only to people trusted
-  to release. Keep a separate update/deletion ruleset with no bypass actors,
-  so release tags cannot be moved or deleted.
+- Protect `main`. For tags matching `v[0-9]*`, allow only the repository owner
+  and trusted maintainers to create tags, with a separate ruleset preventing
+  tag updates or deletion.
 - Restrict the GitHub `npm-release` environment to release tags only, not
-  branches, and remove its required reviewers. A maintainer's tag push
-  is the only approval. Keep the environment restriction: GitHub OIDC is
-  trusted only for this environment and this workflow.
-- In [npm Trusted Publishing](https://docs.npmjs.com/trusted-publishers/), configure
-  both packages for `rwjblue/pi-projects`, workflow `release.yml`,
-  environment `npm-release`. Enable **npm publish**; dist-tag management
-  is not needed. Keep npm's token access restricted and, once bootstrap
-  is done, revoke the token and remove `NPM_BOOTSTRAP_TOKEN`.
+  branches.
+- In [npm Trusted Publishing](https://docs.npmjs.com/trusted-publishers/),
+  configure `@rwjblue/pi-projects` for `rwjblue/pi-projects`, workflow
+  `release.yml`, environment `npm-release`.
 
 ## Retry safely
 
 Rerun the failed GitHub workflow on the **same tag**; never move the tag or
-try to replace a published version. The workflow skips an already published
-artifact only if its registry integrity matches the checked tarball. If the
-bytes differ, stop and investigate. If the worker is already public, a rerun will continue to Projects after verifying the worker.
+try to replace a published version. The workflow checks SHA-256 digests and
+skips already-published artifacts only if registry integrity matches.
