@@ -1,0 +1,32 @@
+[package]
+name = "pi-projects"
+version = "0.3.1"
+edition = "2024"
+publish = false
+description = "Durable multi-project coordinator board, CLI, and autonomy engine"
+repository = "https://github.com/rwjblue/pi-projects"
+license = "MIT"
+
+[lib]
+name = "pi_projects"
+path = "src/lib.rs"
+
+[[bin]]
+name = "projects"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
+clap = { version = "4.5", features = ["derive"] }
+pulldown-cmark = { version = "0.13", default-features = false }
+rusqlite = { version = "0.38", features = ["bundled", "backup"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+uuid = { version = "1", features = ["v4"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+tempfile = "3"
