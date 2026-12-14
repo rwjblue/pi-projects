@@ -202,6 +202,15 @@ export function createLoopState({
     return { items, ...(last ? { nextBefore: { updated: last.updated, runId: last.runId } } : {}) };
   }
 
+  function countRuns(projectName: string, taskRef: string): number {
+    if (!tableExists(statement, "project_runs")) return 0;
+    const task = resolveTask(taskRef, projectName);
+    const row = statement<{ count: number }>(
+      "SELECT COUNT(*) AS count FROM project_runs WHERE project=? AND task IN (?, ?)",
+    ).get(projectName, task.id, task.label);
+    return row?.count ?? 0;
+  }
+
   function listParked(projectName: string, includeAll = false, page = 1): { items: ParkedIdea[]; nextPage?: number } {
     const limit = 30, offset = (page - 1) * limit;
     if (!Number.isSafeInteger(page) || page < 1 || !Number.isSafeInteger(offset)) throw new Error("Choose a valid parked inbox page number.");
@@ -308,6 +317,7 @@ export function createLoopState({
     settings,
     effectiveAutonomy,
     listRuns,
+    countRuns,
     hasActiveRuns: (scope: string) => Boolean(statement(`SELECT 1 FROM project_runs WHERE project=? AND ${activeRun} LIMIT 1`).get(scope)),
     listParked,
     currentMarkdownPath: (projectName: string) => currentMarkdownPath(registryDir, projectName),

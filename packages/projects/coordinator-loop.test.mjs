@@ -320,8 +320,11 @@ test("workerAuthorityPreamble distinguishes work-pr and personal-autoland cleanl
   assert.match(workBrief, /remote, and PR base ref/);
   assert.match(workBrief, /jj workspace or Git worktree/);
   assert.doesNotMatch(workBrief, /origin\/main/);
-  assert.equal(LANE_TIMEOUT_MS.fast, 20 * 60_000);
-  assert.equal(LANE_TIMEOUT_MS.heavy, 90 * 60_000);
+  assert.equal(LANE_TIMEOUT_MS.fast, 15 * 60_000);
+  assert.equal(LANE_TIMEOUT_MS.heavy, 45 * 60_000);
+  assert.match(workBrief, /Official checks only, push early/);
+  assert.match(workBrief, /at most 2 push-and-review fix rounds/);
+  assert.match(workBrief, /Scope tripwire/);
 
   const personalBrief = workerAuthorityPreamble({
     project: "ft891-dsp",
@@ -329,9 +332,16 @@ test("workerAuthorityPreamble distinguishes work-pr and personal-autoland cleanl
     lane: "heavy",
     lockName: "ghidra",
   });
-  assert.match(personalBrief, /90m timeout/);
+  assert.match(personalBrief, /45m timeout/);
   assert.match(personalBrief, /squash-merge/);
   assert.match(personalBrief, /with-lock ghidra/);
+  assert.match(personalBrief, /Official checks only, push early/);
+
+  const researchBrief = workerAuthorityPreamble({
+    project: "research-app",
+    profile: "research-only",
+  });
+  assert.doesNotMatch(researchBrief, /push-and-review fix rounds/);
 });
 
 test("workerAuthorityPreamble accepts only safe single-token lock names", () => {
@@ -491,9 +501,32 @@ test("project_delegation preserves the stored lane and run IDs cannot overwrite 
   const patched = await record({ runId: "run-1", status: "waiting" });
   assert.equal(patched.run.lane, "heavy");
   assert.equal(patched.timeoutMs, LANE_TIMEOUT_MS.heavy);
-  assert.match(patched.preamble, /90m timeout/);
+  assert.match(patched.preamble, /45m timeout/);
   assert.throws(() => store.loop.saveRun("other", "other", { runId: "run-1", lane: "fast" }), /belongs to another project/);
   assert.deepEqual(store.loop.listRuns("release").items, [patched.run]);
+});
+
+test("project_delegation brief reports attemptCount and churnWarning once a task reaches 2 runs", async t => {
+  const { store, personal } = coordinatorFixture(t);
+  const task = store.work.saveTask("coord", "coord", { title: "Ship PR cleanly", outcome: "Green CI and merged" });
+  const tools = new Map();
+  registerCoordinator({ registerTool: tool => tools.set(tool.name, tool) }, () => ({ store, id: "coord", owner: "coord" }), { human: () => false });
+  const delegate = async args => JSON.parse((await tools.get("project_delegation").execute("call", args, undefined, undefined,
+    { cwd: personal })).content[0].text);
+
+  const first = await delegate({ action: "brief", task: task.label });
+  assert.equal(first.attemptCount, 0);
+  assert.equal(first.churnWarning, undefined);
+
+  await delegate({ action: "record", runId: "run-a", task: task.label, status: "completed" });
+  const second = await delegate({ action: "brief", task: task.label });
+  assert.equal(second.attemptCount, 1);
+  assert.equal(second.churnWarning, undefined);
+
+  await delegate({ action: "record", runId: "run-b", task: task.label, status: "failed" });
+  const third = await delegate({ action: "brief", task: task.label });
+  assert.equal(third.attemptCount, 2);
+  assert.match(third.churnWarning, /Churn alert:.*already has 2 recorded delegated runs/);
 });
 
 test("current.md retains the planned queue under load and sorts completions by completion event", t => {
@@ -572,6 +605,15 @@ test("repo ceilings follow physical directories and unverified workspaces are re
   });
   assert.match(workPrompt, /Stay a coordinator by default/);
   assert.match(workPrompt, /multi-file changes/);
+  assert.match(workPrompt, /Never revive a worker past ~75% context/);
+  assert.doesNotMatch(workPrompt, /act immediately instead of only reporting/);
+  const autolandPrompt = buildCoordinatorPlaybook({
+    project: "release",
+    autonomy: { requested: "personal-autoland", ceiling: "personal-autoland", effective: "personal-autoland", clamped: false, source: "AGENTS.md" },
+    currentPath: "current.md",
+  });
+  assert.match(autolandPrompt, /schedule a short follow-up check rather than marking the task blocked and stopping/);
+  assert.match(autolandPrompt, /act immediately instead of only reporting that it is ready/);
 });
 
 test("active delegated runs block completion and tasks can close after they settle", t => {
