@@ -69,6 +69,7 @@ enum Commands {
     },
 
     /// Inspect project snapshot (projects, chats, tasks, library)
+    #[command(alias = "snapshot")]
     Status {
         #[arg(short = 'p', long)]
         project: Option<String>,
@@ -104,6 +105,10 @@ enum Commands {
         #[arg(long)]
         read_only: bool,
     },
+
+    /// Internal JSON RPC bridge used by the thin Pi adapter
+    #[command(hide = true, name = "pi-op")]
+    PiOp,
 
     /// Project & chat lifecycle commands
     Project {
@@ -829,6 +834,15 @@ fn run() -> Result<()> {
             rt.block_on(server.serve_stdio())?;
             return Ok(());
         }
+        Commands::PiOp => {
+            let mut buf = String::new();
+            io::stdin().read_to_string(&mut buf)?;
+            let payload: Value =
+                serde_json::from_str(&buf).context("invalid pi-op JSON payload")?;
+            let result = pi_projects::pi_ops::dispatch(&db_path, &cwd, &payload)?;
+            println!("{}", serde_json::to_string(&result)?);
+            return Ok(());
+        }
         _ => {}
     }
 
@@ -836,7 +850,8 @@ fn run() -> Result<()> {
         Commands::Version
         | Commands::Upgrade { .. }
         | Commands::Skill { .. }
-        | Commands::Mcp { .. } => unreachable!(),
+        | Commands::Mcp { .. }
+        | Commands::PiOp => unreachable!(),
 
         Commands::Digest {
             ref slug,

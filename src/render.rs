@@ -331,8 +331,7 @@ impl Registry {
         current_markdown_path(self.registry_dir(), project)
     }
 
-    pub fn sync_current_markdown(&self, project: &str, cwd: &Path) -> Result<CurrentMarkdownSync> {
-        let path = self.current_markdown_path(project)?;
+    pub fn render_current_markdown_for(&self, project: &str, cwd: &Path) -> Result<String> {
         let autonomy = self.effective_autonomy(project, cwd, &[])?;
         let tasks = self.digest_tasks(project)?;
         let mut active_runs = self.list_runs(project, false, None, None)?;
@@ -348,7 +347,7 @@ impl Registry {
         parked_page.items.truncate(5);
 
         let updated_at = self.now();
-        let content = render_current_markdown(
+        Ok(render_current_markdown(
             project,
             &autonomy,
             &tasks,
@@ -359,27 +358,39 @@ impl Registry {
             &parked_page.items,
             more_parked,
             updated_at,
-        );
+        ))
+    }
 
+    pub fn sync_current_markdown(&self, project: &str, cwd: &Path) -> Result<CurrentMarkdownSync> {
+        let path = self.current_markdown_path(project)?;
+        let updated_at = self.now();
+        let content = self.render_current_markdown_for(project, cwd)?;
+
+        let mut saved = false;
         if !self.read_only
             && let Some(parent) = path.parent()
         {
-            create_dir_0700(parent)?;
-            let tmp = path.with_extension(format!("md.tmp.{}", Uuid::new_v4()));
-            if let Err(e) = write_file_0600(&tmp, &content) {
-                let _ = fs::remove_file(&tmp);
-                return Err(e);
-            }
-            if let Err(e) = fs::rename(&tmp, &path) {
-                let _ = fs::remove_file(&tmp);
-                return Err(e.into());
-            }
+            let write_result = (|| -> Result<()> {
+                create_dir_0700(parent)?;
+                let tmp = path.with_extension(format!("md.tmp.{}", Uuid::new_v4()));
+                if let Err(e) = write_file_0600(&tmp, &content) {
+                    let _ = fs::remove_file(&tmp);
+                    return Err(e);
+                }
+                if let Err(e) = fs::rename(&tmp, &path) {
+                    let _ = fs::remove_file(&tmp);
+                    return Err(e.into());
+                }
+                Ok(())
+            })();
+            saved = write_result.is_ok();
         }
 
         Ok(CurrentMarkdownSync {
             path: path.to_string_lossy().into_owned(),
             content,
             updated_at,
+            saved,
         })
     }
 }

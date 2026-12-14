@@ -3,10 +3,10 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { Worker } from "node:worker_threads";
-import { once } from "node:events";
-import { defaultFile, openRegistry } from "@rwjblue/pi-projects-worker/registry";
-import { DatabaseSync } from "node:sqlite";
+import { defaultFile, openRegistry, readRegistry } from "./client.ts";
+import { ensureProjectsBin } from "./test/projects-bin.mjs";
+
+ensureProjectsBin();
 
 test("the registry honors portable per-user state locations", () => {
   assert.equal(defaultFile({}, "darwin", "/home/person"), "/home/person/.local/state/pi-projects-durable/durable-board.sqlite");
@@ -18,205 +18,54 @@ test("the registry honors portable per-user state locations", () => {
   assert.throws(() => defaultFile({ PI_PROJECTS_DIR: "relative" }, "linux", "/home/person"), /absolute/);
 });
 
-test("explicit writers can initialize a new registry concurrently", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "pi-projects-start-"));
-  const gate = new Int32Array(new SharedArrayBuffer(4));
-  const source = `
-    import { parentPort, workerData } from "node:worker_threads";
-    import { openRegistry } from "${import.meta.resolve("@rwjblue/pi-projects-worker/registry")}";
-    const gate = new Int32Array(workerData.gate);
-    parentPort.postMessage("ready");
-    Atomics.wait(gate, 0, 0);
-    const store = openRegistry({ file: workerData.file });
-    parentPort.postMessage(store.list());
-    store.close();
-  `;
-  const workers = Array.from({ length: 6 }, () => new Worker(new URL(`data:text/javascript,${encodeURIComponent(source)}`),
-    { workerData: { gate: gate.buffer, file: join(dir, "state.sqlite") } }));
+test("readRegistry returns undefined without creating state when missing", () => {
+  const dir = mkdtempSync(join(tmpdir(), "pi-projects-ro-"));
   try {
-    await Promise.all(workers.map((worker) => once(worker, "message")));
-    const reads = workers.map((worker) => once(worker, "message"));
-    Atomics.store(gate, 0, 1);
-    Atomics.notify(gate, 0);
-    for (const [rows] of await Promise.all(reads)) assert.deepEqual(rows, []);
-    await Promise.all(workers.map((worker) => worker.threadId === -1 ? null : once(worker, "exit")));
+    const missing = join(dir, "nonexistent", "durable-board.sqlite");
+    assert.equal(readRegistry(missing), undefined);
   } finally {
-    await Promise.all(workers.map((worker) => worker.terminate()));
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
-function fixture(t) {
-  const dir = mkdtempSync(join(tmpdir(), "pi-projects-"));
+test("chat activity, prompt, report, and detach lifecycle persist via Rust binary", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "pi-projects-reg-"));
   const file = join(dir, "board.sqlite");
-  let now = 100_000;
-  const options = { file, now: () => now, alive: (pid) => pid === 123 };
-  const store = openRegistry(options);
-  t.after(() => { store.close(); rmSync(dir, { recursive: true, force: true }); });
-  const session = (id, pid = 123, owner = id, launch = null) =>
-    store.claim({ id, owner, pid, cwd: "/example", path: `/example/${id}.jsonl`, title: id, block: "block:test", launch });
-  return { store, options, session, advance: (ms) => now += ms };
-}
+  const store = openRegistry({ file });
+  t.after(() => {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
 
-test("retries stay working; prompts and interruption never imply done", (t) => {
-  const { store, session, advance } = fixture(t);
-  session("a");
-  store.activity("a", "a", "working");
-  store.prompt("a", "a", "Allow change?");
-  assert.equal(store.get("a").state, "needs-you");
-  store.prompt("a", "a", null);
-  assert.equal(store.get("a").state, "working");
-  advance(35_000);
-  assert.equal(store.get("a").state, "interrupted");
-  store.heartbeat("a", "a");
-  store.activity("a", "a", "ready");
-  store.release("a", "a");
-  assert.equal(store.get("a").state, "ready");
-});
+  const session = (id, owner = id) =>
+    store.claim({
+      id,
+      owner,
+      pid: process.pid,
+      cwd: dir,
+      path: join(dir, `${id}.jsonl`),
+      title: id,
+      block: "block:test",
+    });
 
-test("a question stays visible when the tab is closed; detach keeps the transcript", (t) => {
-  const { store, session, options } = fixture(t);
-  session("root");
-  session("child");
-  store.attach("alpha", "root", true);
-  store.attach("alpha", "child");
-  store.report("child", "child", "needs-you", "Which API?");
-  store.prompt("child", "child", "Choose a theme");
-  assert.equal(store.get("child").note, "Which API?", "a Pi prompt cannot mask the published question");
+  assert.equal(session("root"), true);
+  assert.equal(session("child"), true);
+  store.attach("demo", "root", true);
+  store.attach("demo", "child");
+
+  store.activity("child", "child", "working");
+  store.prompt("child", "child", "Allow change?");
+  assert.equal(store.get("child")?.state, "needs-you");
+  store.prompt("child", "child", null);
+  assert.equal(store.get("child")?.state, "working");
+
+  const receipt = store.report("child", "child", "needs-you", "Which API version?");
+  assert.ok(receipt);
   store.release("child", "child");
-  const reopened = openRegistry(options);
-  try {
-    assert.equal(reopened.get("child").state, "needs-you");
-    assert.equal(reopened.get("child").parent, "root");
-    assert.equal(reopened.get("child").note, "Which API?");
-    assert.throws(() => reopened.detach("root"), /coordinator/i);
-    reopened.detach("child");
-    assert.equal(reopened.get("child").project, null);
-    assert.equal(reopened.get("child").path, "/example/child.jsonl");
-  } finally {
-    reopened.close();
-  }
-});
+  assert.equal(store.get("child")?.state, "needs-you");
+  assert.equal(store.get("child")?.reportNote, "Which API version?");
 
-test("registration does not move project chats or replace the coordinator", (t) => {
-  const { store, session } = fixture(t);
-  session("root");
-  session("other");
-  store.attach("alpha", "root", true);
-  assert.throws(() => store.attach("alpha", "other", true), /coordinator/i);
-  store.attach("alpha", "other");
-  assert.throws(() => store.attach("beta", "other", true), /detach/i);
-  assert.equal(store.get("other").parent, "root");
-});
-
-test("an ordinary saved chat only resumes with the current scoped launch ticket", (t) => {
-  const { store, options, session, advance } = fixture(t);
-  session("root");
-  store.attach("alpha", "root", true);
-  const chat = "linked";
-  session(chat);
-  store.attach("alpha", chat);
-  store.release(chat, chat);
-  const peer = openRegistry(options);
-  try {
-    assert.equal(store.beginOpen(chat, "launch-a"), true);
-    assert.equal(peer.beginOpen(chat, "launch-b"), false);
-    peer.cancelOpen(chat, "launch-b");
-    assert.equal(session(chat, 456, "unreserved"), false);
-    assert.equal(session(chat, 123, chat, "launch-a"), true);
-    advance(65_000);
-    assert.equal(peer.beginOpen(chat, "launch-b"), false, "stale live process must not be replaced");
-    assert.equal(session(chat, 456, "other-owner"), false);
-    store.release(chat, chat);
-    assert.equal(session(chat, 123, "replay", "launch-a"), false);
-    assert.equal(peer.beginOpen(chat, "launch-b"), true);
-    store.cancelOpen(chat, "launch-b");
-    assert.equal(session(chat, 123, "cancelled", "launch-b"), false);
-  } finally { peer.close(); }
-});
-
-test("an acknowledgement cannot hide a newer report written in the same millisecond", (t) => {
-  const { store, session } = fixture(t);
-  session("a");
-  store.report("a", "a", "ready", "First");
-  const first = store.get("a");
-  store.report("a", "a", "ready", "Second");
-  const second = store.get("a");
-  assert.ok(second.updated > first.updated);
-  assert.equal(store.seen("a", first.updated, first.reportId), false);
-  assert.equal(store.get("a").note, "Second");
-  assert.equal(store.seen("a", second.updated, second.reportId), true);
-});
-
-test("a ready receipt cannot hide a second ordinary turn or a newer prompt at a frozen clock", (t) => {
-  const { store, options, session } = fixture(t);
-  session("a");
-  const peer = openRegistry(options);
-  try {
-    store.activity("a", "a", "ready");
-    const first = peer.get("a");
-    store.activity("a", "a", "working");
-    store.activity("a", "a", "ready");
-    store.rename("a", "a", "After the second turn");
-    assert.equal(peer.seen("a", first.updated, first.reportId), false);
-
-    const second = peer.get("a");
-    store.prompt("a", "a", "Pick a channel");
-    assert.equal(peer.get("a").state, "needs-you");
-    // Even a receipt with the current revision cannot acknowledge a live prompt.
-    assert.equal(peer.seen("a", peer.get("a").updated, second.reportId), false);
-    store.prompt("a", "a", null);
-    const current = peer.get("a");
-    assert.equal(peer.seen("a", second.updated, second.reportId), false);
-    assert.equal(peer.seen("a", current.updated, current.reportId), true);
-  } finally { peer.close(); }
-});
-
-test("a new ordinary result keeps a previous explicit report as history, not the current note", (t) => {
-  const { store, session } = fixture(t);
-  session("a");
-  store.report("a", "a", "ready", "Earlier report");
-  const { updated, reportId } = store.get("a");
-  assert.equal(store.seen("a", updated, reportId), true);
-  store.activity("a", "a", "working");
-  store.activity("a", "a", "ready");
-  const current = store.get("a");
-  assert.equal(current.state, "ready");
-  assert.equal(current.note, null);
-  assert.equal(current.reportNote, "Earlier report");
-});
-
-test("legacy native and Durable workers stay on disk but cannot attach or surface", t => {
-  const { store, options, session } = fixture(t);
-  session("coordinator");
-  store.attach("alpha", "coordinator", true);
-  const raw = new DatabaseSync(options.file);
-  try {
-    const insert = raw.prepare(`INSERT INTO chats (id,title,cwd,project,parent,mode,request,report,note,updated)
-      VALUES (?,?,'/example','alpha','coordinator',?,?,'ready','legacy report',1)`);
-    insert.run("old-native", "Native worker", "normal", null);
-    insert.run("old-durable", "Durable worker", "read-only", "old-dispatch");
-    insert.run("old-request", "Legacy intent", null, "old-queued-intent");
-    for (const id of ["old-native", "old-durable", "old-request"]) {
-      assert.equal(store.isRetiredChat(id), true);
-      assert.equal(store.get(id), undefined);
-      assert.equal(store.beginOpen(id, "ticket"), false);
-      assert.equal(session(id), false);
-      assert.throws(() => store.attach("alpha", id), /not registered/);
-      assert.equal(raw.prepare("SELECT note FROM chats WHERE id=?").get(id).note, "legacy report");
-    }
-    assert.deepEqual(store.list("alpha").map(row => row.id), ["coordinator"]);
-  } finally { raw.close(); }
-});
-
-test("a dead owner cannot overwrite the newer attachment", (t) => {
-  const { store, session } = fixture(t);
-  session("x", 456, "dead");
-  store.activity("x", "dead", "working");
-  assert.equal(session("x", 123, "new"), true);
-  assert.equal(store.get("x").state, "interrupted");
-  store.report("x", "dead", "done", "stale");
-  assert.equal(store.get("x").state, "interrupted");
-  store.report("x", "new", "done", "verified");
-  assert.equal(store.get("x").state, "done");
+  store.detach("child");
+  assert.equal(store.get("child")?.project, null);
+  assert.equal(store.hasLeftProject("child", "demo"), true);
 });

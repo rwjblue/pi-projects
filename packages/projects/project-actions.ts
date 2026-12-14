@@ -1,6 +1,6 @@
 import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
-import type { Registry } from "@rwjblue/pi-projects-worker/registry";
-import { entryFilename, type Entry, type Task, type TaskDraft } from "@rwjblue/pi-projects-worker/work";
+import type { Registry } from "./client.ts";
+import { entryFilename, type Entry, type Task, type TaskDraft } from "./types.ts";
 import { lanes, type Ref } from "./project-board-view.ts";
 import { confirmHandoff } from "./handoffs-ui.ts";
 

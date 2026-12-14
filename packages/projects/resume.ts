@@ -1,5 +1,5 @@
 import { closeSync, existsSync, openSync, readSync } from "node:fs";
-import type { Chat } from "@rwjblue/pi-projects-worker/registry";
+import type { Chat } from "./types.ts";
 
 export function savedTranscript(path: string | null | undefined, exists = existsSync) {
   if (!path || !exists(path)) throw new Error("This chat has no saved transcript. Start a Pi conversation first.");

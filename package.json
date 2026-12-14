@@ -3,8 +3,7 @@
   "private": true,
   "type": "module",
   "workspaces": [
-    "packages/projects",
-    "packages/projects-worker"
+    "packages/projects"
   ],
   "scripts": {
     "test": "npm test --workspaces",

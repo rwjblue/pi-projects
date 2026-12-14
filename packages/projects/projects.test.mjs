@@ -5,8 +5,11 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { DatabaseSync } from "node:sqlite";
-import { openRegistry } from "@rwjblue/pi-projects-worker/registry";
+import { openRegistry } from "./client.ts";
+import { ensureProjectsBin } from "./test/projects-bin.mjs";
 import projects from "./projects.ts";
+
+ensureProjectsBin();
 
 test("an untracked chat can't first join as idle while Pi is streaming or has queued messages", async t => {
   const dir = mkdtempSync(join(tmpdir(), "projects-membership-"));

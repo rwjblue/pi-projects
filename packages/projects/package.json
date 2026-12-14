@@ -23,6 +23,8 @@
     "pi-projects": "./board.ts"
   },
   "files": [
+    "client.ts",
+    "types.ts",
     "projects.ts",
     "project-screen.ts",
     "project-board-view.ts",
@@ -50,9 +52,6 @@
     "extensions": [
       "./projects.ts"
     ]
-  },
-  "dependencies": {
-    "@rwjblue/pi-projects-worker": "0.3.1"
   },
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": ">=1.7.0",

@@ -1,31 +1,26 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
-import { basename, dirname, isAbsolute, resolve } from "node:path";
+import { basename, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { getAgentDir, SessionManager, type ExtensionAPI, type ExtensionCommandContext, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
-import { line, openRegistry, projectSlug, readRegistry } from "@rwjblue/pi-projects-worker/registry";
-import { readManagedAssignment } from "@rwjblue/pi-projects-worker/inspect";
+import { openRegistry, projectSnapshot, readRegistry, type Registry } from "./client.ts";
 import { openDocumentInLeaf } from "./library.ts";
 import { openChat } from "./rex.ts";
 import { adoptCoordinator, assertLocal, createProjectHome, exposeBlock, focusProjectChat, inspect, localServer, type RexLocation } from "./rex-home.ts";
-import { buildCoordinatorPlaybook, managementTools, registerCoordinator } from "./coordinator.ts";
-import { parseAutonomyProfile } from "@rwjblue/pi-projects-worker/autonomy";
+import { managementTools, registerCoordinator } from "./coordinator.ts";
 import { browseProjects, pointAt, showDetail, type ProjectView } from "./project-screen.ts";
 import { entryRef, taskRef, type Ref, type Tab } from "./project-board-view.ts";
 import { decisionForm, moveTaskForm, taskForm } from "./project-actions.ts";
-import { documentReference, projectSnapshot, type Snapshot } from "@rwjblue/pi-projects-worker/work";
 import { publicationTurn } from "./publication.ts";
 import { humanInbox, inboxType } from "./inbox.ts";
 import { visibleHandoffs } from "./inbox-view.ts";
 import { terminalText } from "./tui-parts.ts";
 import { browseHandoffs, confirmHandoff, type HandoffView } from "./handoffs-ui.ts";
-import { handoffLimit, type HandoffRequest } from "@rwjblue/pi-projects-worker/handoffs";
+import { handoffLimit, line, parseAutonomyProfile, projectSlug, type Chat, type HandoffRequest, type Snapshot } from "./types.ts";
 import { chatTranscript, resumePath, savedTranscript } from "./resume.ts";
 
-type Registry = ReturnType<typeof openRegistry>;
-type Chat = NonNullable<ReturnType<Registry["get"]>>;
 type RotationLaunch = { project: string; id: string; ticket: string; before: RexLocation | undefined; dispatched: boolean };
 type CoordinatorOpen = { project: string; rotation?: RotationLaunch | undefined };
 
@@ -212,9 +207,7 @@ export default function projects(pi: ExtensionAPI) {
     const registry = handoffRegistry();
     if (registry.has(session)) return;
     const provider: HandoffProvider = () => {
-      if (db !== store || id !== session || !optedIntoHandoff(session) || !store.owns(session, owner)) return undefined;
-      const current = store.project(slug);
-      if (current?.archivedAt !== null || current.coordinator !== session) return undefined;
+      if (db !== store || id !== session || !optedIntoHandoff(session)) return undefined;
       return store.loop.currentMarkdownSnapshot(slug);
     };
     registry.set(session, provider);
@@ -356,13 +349,8 @@ export default function projects(pi: ExtensionAPI) {
     const project = self.project ? db.project(self.project) : undefined;
     if (project?.archivedAt != null) return;
     if (project?.coordinator === id) {
-      const currentPath = db.loop.currentMarkdownPath(project.name);
-      event.systemPromptOptions.sections["pi-project"] = buildCoordinatorPlaybook({
-        project: project.name,
-        autonomy: db.loop.effectiveAutonomy(project.name, ctx.cwd),
-        currentPath,
-        alertsConsumer: ctx.mode === "tui" ? prAlertsBridge()?.getConsumer?.(id) : undefined,
-      });
+      const alertsConsumer = ctx.mode === "tui" ? prAlertsBridge()?.getConsumer?.(id) : undefined;
+      event.systemPromptOptions.sections["pi-project"] = db.playbook(project.name, ctx.cwd, alertsConsumer).playbook;
     }
     if (event.messageType === "user") return humanInbox(db, id, owner, ctx);
   });
@@ -728,7 +716,7 @@ export default function projects(pi: ExtensionAPI) {
     return { id: parsed[1]!, revision: parsed[2] === undefined ? undefined : Number(parsed[2]) };
   }
 
-  async function showProjects(ctx: ExtensionCommandContext, initial: ProjectView["place"], managed?: string) {
+  async function showProjects(ctx: ExtensionCommandContext, initial: ProjectView["place"]) {
     if (ctx.mode !== "tui") throw new Error("Use /projects in Pi's terminal, or pi-projects --json for inspection.");
     const epoch = generation;
     const active = () => epoch === generation;
@@ -743,7 +731,7 @@ export default function projects(pi: ExtensionAPI) {
     while (active()) {
       const action = await browseProjects(ctx, {
         view, ...(message ? { message } : {}), self: id, rex: Boolean(process.env.REX_BLOCK), handoffs: Boolean(db), canEdit,
-        snapshot: () => managed ? { board: empty, managed: readManagedAssignment(managed) } : { board: read(store => projectSnapshot(store, undefined, "all")) ?? empty },
+        snapshot: () => ({ board: read(store => projectSnapshot(store, undefined, "all")) ?? empty }),
         read: ref => ref.kind === "entry" ? read(store => ({ entry: store.work.entry(ref.id, ref.project, ref.revision),
           revisions: store.work.revisions(ref.id, ref.project) })) ?? {} : ref.kind === "task"
             ? read(store => ({ history: store.work.history(ref.id, ref.project) })) ?? {} : {},
@@ -755,12 +743,7 @@ export default function projects(pi: ExtensionAPI) {
         switch (action.kind) {
           case "handoffs": await showHandoffs(ctx, true); break;
           case "inspect-store": {
-            const folder = (await ctx.ui.input("Absolute path to an existing managed assignment store", managed))?.trim();
-            if (!folder || !active()) break;
-            if (!isAbsolute(folder)) throw new Error("Use an absolute managed store directory.");
-            managed = readManagedAssignment(folder).dir;
-            view.place = { tab: "Workers", scope: managed };
-            view.back = [];
+            message = "Managed worker stores have been retired. Use pi-subagents with project_delegation instead.";
             break;
           }
           case "launch-help":
@@ -921,11 +904,7 @@ export default function projects(pi: ExtensionAPI) {
           }
           case "workers": {
             if (!value) return showProjects(ctx, { tab: "Workers" });
-            const match = /^--store\s+([\s\S]+)$/.exec(value);
-            const folder = match?.[1];
-            if (!folder || !isAbsolute(folder)) throw new Error("Use /projects workers --store <absolute-directory>.");
-            const managed = readManagedAssignment(folder).dir;
-            return showProjects(ctx, { tab: "Workers", scope: managed }, managed);
+            throw new Error("Managed worker stores (`--store`) have been retired. Use pi-subagents with project_delegation instead.");
           }
           case "library": {
             const scope = value === "--all" ? undefined : value || ownScope;

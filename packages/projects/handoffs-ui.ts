@@ -1,7 +1,7 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { matchesKey, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { boardSelection } from "./board-view.ts";
-import type { Handoff } from "@rwjblue/pi-projects-worker/handoffs";
+import type { Handoff } from "./types.ts";
 import { clamp, fillScreen, fullScreen, hints, move, screenLayout, selector, singleLine, terminalText } from "./tui-parts.ts";
 
 type CloseHook = (close?: () => void) => void;

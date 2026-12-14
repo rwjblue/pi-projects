@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-import { fileURLToPath } from "node:url";
-import { line, readRegistry, upgradeRegistry } from "@rwjblue/pi-projects-worker/registry";
+import { readRegistry, upgradeRegistry } from "./client.ts";
+import { line } from "./types.ts";
 import { groupBoard } from "./board-view.ts";
 
 function ordinaryBoard(args: string[]) {
@@ -68,8 +68,8 @@ if (args[0] === "launch") {
   try { digest(args.slice(1)); }
   catch (err) { console.error(line(String(err), 500)); process.exitCode = 1; }
 } else if (args[0] !== "upgrade" && args[0] && !args[0].startsWith("-")) {
-  const { managedCLI } = await import("@rwjblue/pi-projects-worker/launch");
-  await managedCLI(args, fileURLToPath(import.meta.url));
+  console.error("Managed worker store commands have been retired. Use the standalone `projects` CLI and `pi-subagents` from an attached coordinator instead.");
+  process.exitCode = 2;
 } else {
   try { if (args[0] === "upgrade") upgrade(args.slice(1)); else ordinaryBoard(args); }
   catch (err) { console.error(line(String(err), 500)); process.exitCode = 1; }

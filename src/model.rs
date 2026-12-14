@@ -696,6 +696,7 @@ pub struct CurrentMarkdownSync {
     pub path: String,
     pub content: String,
     pub updated_at: i64,
+    pub saved: bool,
 }
 
 pub fn validate_project_slug(name: &str) -> Result<&str> {

@@ -9,8 +9,7 @@
     "outDir": "dist/stage"
   },
   "include": [
-    "packages/projects/*.ts",
-    "packages/projects-worker/*.ts"
+    "packages/projects/*.ts"
   ],
   "exclude": ["**/*.test.ts", "**/*-fixture.ts"]
 }
