@@ -7,6 +7,14 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Package standalone `projects` release archives for macOS arm64 and Linux x64
+  (installable via `mise use -g github:rwjblue/pi-projects` or GitHub Releases)
+  with version-matched `projects skill` and stdio `projects mcp` discovery,
+  bundle the discoverable `skills/projects/SKILL.md` stub inside
+  `@rwjblue/pi-projects`, and document cross-host setup for Pi, Codex, Claude
+  Code, Claude Desktop, ChatGPT Desktop, and Antigravity.
+  ([#27](https://github.com/rwjblue/pi-projects/pull/27))
+
 - Attach or rotate a coordinator from an ordinary Pi chat with `/projects`.
   Set a project autonomy profile, park and page through side ideas, and inspect
   or resume from a bounded `current.md` digest. The digest flags omitted items,

@@ -1,28 +1,29 @@
 # Pi Projects
 
-**Run a durable coordinator loop in ordinary Pi chats.**
+**Thin Pi adapter for the standalone Rust `projects` CLI and coordinator board.**
 
 Keep a feature, migration, or multi-PR effort organized across conversations:
-one ordinary Pi chat acts as the project's **coordinator**, backed by a local
-SQLite board, an auto-rendered `current.md` digest, per-project autonomy
-profiles, `pi-subagents` delegation, and project-scoped GitHub PR alerts.
+one ordinary Pi chat acts as the project's **coordinator**, backed by the
+shared Rust `projects` SQLite registry (`durable-board.sqlite`), an
+auto-rendered `current.md` digest, per-project autonomy profiles,
+`pi-subagents` delegation, and project-scoped GitHub PR alerts.
 
 ## Install
 
-Requires [Pi](https://pi.dev/) 1.7+ and Node.js 22.19+. Works on macOS, Linux,
-and Windows. Rex, Leaf, `pi-subagents`, and `agent-pr-alerts` are optional and
-connect automatically when installed.
+Requires the standalone `projects` binary on `PATH` (or `PROJECTS_BIN` set to
+its absolute path), [Pi](https://pi.dev/) 1.7+, and Node.js 22.19+. Works on
+macOS, Linux, and Windows. Rex, Leaf, `pi-subagents`, and `agent-pr-alerts` are
+optional and connect automatically when installed.
 
 ```sh
+mise use -g github:rwjblue/pi-projects
 pi install npm:@rwjblue/pi-projects
 ```
 
-Install only `@rwjblue/pi-projects`: the matching `@rwjblue/pi-projects-worker`
-runtime package comes with it. If you're replacing a local-path install, remove
-the old package entry first so Pi doesn't load Projects twice. If your board
-uses the older PRD1 format, run the
-[offline upgrade](https://github.com/rwjblue/pi-projects/blob/main/packages/projects/guides/storage.md#upgrade-an-existing-registry)
-first. Existing PRD2 registries add the coordinator-loop tables automatically.
+If you're replacing an older local-path install, remove the old package entry
+first so Pi doesn't load Projects twice. If your board uses the older PRD1
+format, run `projects upgrade --offline --backup <new-private-sqlite-file>`
+first (see [Storage and recovery](https://github.com/rwjblue/pi-projects/blob/main/packages/projects/guides/storage.md#upgrade-an-existing-registry)).
 
 ## Quickstart (5 commands)
 
@@ -46,8 +47,8 @@ Start Pi in the checkout you want to work in (with session saving enabled):
   interactive board (**1** Tasks, **2** Library, **3** Workers).
 - `/projects park <idea>` captures a side thought in the Parked Ideas inbox
   without derailing active work.
-- `/projects digest` refreshes and shows `current.md` (from a shell, run
-  `pi-projects digest [slug]`).
+- `/projects digest` refreshes and shows `current.md` (from any terminal, run
+  `projects digest <slug>` or `pi-projects digest [slug]`).
 
 When a long-running coordinator chat gets heavy, run **`/projects rotate`** to
 open a clean replacement tab attached to the same project—your tasks, Library
@@ -67,7 +68,7 @@ revisions, `current.md`, and `project:<slug>` PR watches carry straight over.
 | `/projects task <outcome>` | Add a Planned card to the current project |
 | `/projects coordinator [slug]` | Focus or resume the project's coordinator |
 | `/projects close` / `reopen <slug>` | Archive or restore a project |
-| `pi-projects digest [slug]` | Terminal morning briefing (outside Pi) |
+| `projects digest <slug>` / `projects mcp` | Terminal briefing or stdio MCP server for Codex, Claude, and other hosts |
 
 ## Try without changing your setup
 
@@ -91,6 +92,7 @@ before installing and starting Pi.
 
 ## Guides
 
+- [Agent guide (`projects skill show`)](https://github.com/rwjblue/pi-projects/blob/main/docs/agent-guide.md)
 - [How the coordinator loop works](https://github.com/rwjblue/pi-projects/blob/main/packages/projects/guides/how-it-works.md)
 - [Delegation, autonomy profiles, and rotation](https://github.com/rwjblue/pi-projects/blob/main/packages/projects/guides/workers.md)
 - [Use the Projects board (Tasks, Library, Workers)](https://github.com/rwjblue/pi-projects/blob/main/packages/projects/guides/board.md)

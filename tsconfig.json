@@ -21,6 +21,7 @@
   },
   "include": [
     "packages/projects/*.ts",
-    "scripts/*.ts"
+    "scripts/*.ts",
+    "mise/tasks/**/*.ts"
   ]
 }

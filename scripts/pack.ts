@@ -35,14 +35,15 @@ try {
     for (const file of ["README.md", "LICENSE", ...files.filter(file => !file.endsWith(".ts"))]) {
       cpSync(join(dir, file), join(target, file), { recursive: true });
     }
+    cpSync(join(root, "skills", "projects", "SKILL.md"), join(target, "skills", "projects", "SKILL.md"), { recursive: true });
     const staged = {
       ...manifest,
       ...(bin && { bin: Object.fromEntries(Object.entries(bin).map(([key, path]) => [key, emitted(path)])) }),
       ...(exports && { exports: Object.fromEntries(Object.entries(exports).map(([key, path]) => [
         key, { types: declarations(path), default: emitted(path) },
       ])) }),
-      ...(pi && { pi: { ...pi, extensions: pi.extensions.map(emitted) } }),
-      files: [...files.map(emitted), ...files.filter(file => file.endsWith(".ts")).map(declarations)],
+      ...(pi && { pi: { ...pi, extensions: pi.extensions.map(emitted), skills: ["./skills"] } }),
+      files: [...files.map(emitted), ...files.filter(file => file.endsWith(".ts")).map(declarations), "skills/"],
     };
     manifests.set(manifest.name, staged);
     writeFileSync(join(target, "package.json"), JSON.stringify(staged, null, 2) + "\n");

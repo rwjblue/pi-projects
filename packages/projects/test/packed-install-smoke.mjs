@@ -60,7 +60,7 @@ try {
     assert.ok(!manifest.private && !manifest.scripts && !manifest.devDependencies);
     assert.equal(manifest.dependencies?.["@rwjblue/pi-projects-worker"], undefined, "worker package is retired");
     const paths = pack.files.map(({ path }) => path);
-    const requiredDocs = ["LICENSE", "README.md", "package.json", "CHANGELOG.md", "client.js", "types.js", "project-screen.js", "project-actions.js", "library.js"];
+    const requiredDocs = ["LICENSE", "README.md", "package.json", "CHANGELOG.md", "skills/projects/SKILL.md", "client.js", "types.js", "project-screen.js", "project-actions.js", "library.js"];
     for (const required of [...requiredDocs, ...manifest.files.filter(path => !path.endsWith("/"))]) {
       assert.ok(paths.includes(required), `${required} missing from ${manifest.name}`);
     }
