@@ -31,7 +31,7 @@ async function resume(args, verify) {
   await rpc(args, async ({ send, events }) => {
     const before = await send({ type: "get_state" });
     assert.notEqual(before.sessionId, id);
-    const result = await send({ type: "prompt", message: `/project coordinator ${slug}` });
+    const result = await send({ type: "prompt", message: `/projects coordinator ${slug}` });
     assert.equal(result.disposition, "handled");
     const after = await send({ type: "get_state" });
     await verify(before, after, events.filter((e) => e.method === "notify").map((e) => e.message).join("\n"));
@@ -110,10 +110,10 @@ try {
   store.closeProject(id, "fixture");
   store.release(id, "fixture");
   const archived = store.project(slug).archivedAt;
-  await refused(["--no-session"], /archived.*\/project reopen release/);
+  await refused(["--no-session"], /archived.*\/projects reopen release/);
   assert.equal(store.project(slug).archivedAt, archived);
   await rpc([], async ({ send }) => {
-    await send({ type: "prompt", message: `/project reopen ${slug}` });
+    await send({ type: "prompt", message: `/projects reopen ${slug}` });
     assert.equal((await send({ type: "get_state" })).sessionId, id);
     assert.equal(store.project(slug).archivedAt, null);
     assertProject();

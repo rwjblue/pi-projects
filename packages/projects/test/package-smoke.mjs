@@ -43,7 +43,7 @@ try {
     const output = run(cli, ["--no-session", ...rpc, ...extra], getCommands);
     const names = output.split(/\r?\n/).filter((line) => line.startsWith("{")).map(JSON.parse)
       .find((response) => response.command === "get_commands")?.data.commands.map((entry) => entry.name);
-    assert.deepEqual(names?.filter((name) => /^projects?(?::|$)/.test(name)).sort(), ["project", "projects"], output);
+    assert.deepEqual(names?.filter((name) => /^projects?(?::|$)/.test(name)).sort(), ["projects"], output);
   }
   assert.deepEqual(JSON.parse(run(boardEntry, ["--json"])), []);
   assert.equal(existsSync(env.PI_PROJECTS_DIR), false, "Blank Pi and CLI inspection do not initialize a registry.");
@@ -54,7 +54,7 @@ try {
     assert.equal(existsSync(env.PI_PROJECTS_DIR), false);
   }
   const board = (...args) => run(boardEntry, args);
-  await prompt("/project create fresh", "--name", "Not saved");
+  await prompt("/projects create fresh", "--name", "Not saved");
   const [fresh] = JSON.parse(board("--json", "--project=fresh"));
   assert.equal(fresh.title, "fresh");
   assert.equal(fresh.project, "fresh");
@@ -68,9 +68,9 @@ try {
     try { return store.project("fresh").archivedAt; }
     finally { store.close(); }
   }
-  await prompt("/project close", "--session", fresh.path);
+  await prompt("/projects close", "--session", fresh.path);
   assert.equal(typeof archivedAt(), "number");
-  await prompt("/project reopen fresh");
+  await prompt("/projects reopen fresh");
   assert.equal(archivedAt(), null);
   await prompt("/projects new separate");
   const [separate] = JSON.parse(board("--json", "--project=separate"));
@@ -85,7 +85,7 @@ try {
     { type: "session", version: 3, id, timestamp, cwd: projectDir },
     { type: "session_info", id: "1234abcd", parentId: null, timestamp, name: "Portable chat" },
   ].map((entry) => JSON.stringify(entry)).join("\n") + "\n");
-  assert.match(await prompt("/project create release", "--session", transcript), /Ordinary project saved.*pi-projects launch/);
+  assert.match(await prompt("/projects create release", "--session", transcript), /Ordinary project saved.*pi-projects launch/);
   const rows = JSON.parse(board("--json", "--project=release"));
   assert.equal(rows.length, 1, "A project-scoped board excludes other chats.");
   assert.equal(rows[0].id, id, "The original chat was loaded, not forked.");
@@ -107,9 +107,9 @@ try {
   await withRpc(cli, ["--session", transcript], { cwd: scratch, env }, async ({ send, events }) => {
     for (const action of ["worker Retired", `continue ${oldId}`, "park", "deliver something"]) {
       events.length = 0;
-      assert.equal((await send({ type: "prompt", message: `/project ${action}` })).disposition, "handled");
+      assert.equal((await send({ type: "prompt", message: `/projects ${action}` })).disposition, "handled");
       assert.ok(events.some(event => event.method === "notify" && event.notifyType === "error" && /pi-projects launch/.test(event.message)),
-        `The old /project ${action} did not refuse`);
+        `Expected /projects ${action} to refuse a retired worker command`);
     }
   });
   assert.deepEqual(JSON.parse(board("--json", "--project=release")).map(row => row.id), [id]);
@@ -119,11 +119,11 @@ try {
   const standalone = join(scratch, "standalone.jsonl");
   const standaloneId = randomUUID();
   writeFileSync(standalone, JSON.stringify({ type: "session", version: 3, id: standaloneId, timestamp, cwd: scratch }) + "\n");
-  await prompt("/project send release Standalone audit is ready.", "--session", standalone);
+  await prompt("/projects send release Standalone audit is ready.", "--session", standalone);
   const received = JSON.parse(board("--json"));
   assert.equal(received.find((row) => row.id === id).unreadHandoffs, 1);
   assert.equal(received.find((row) => row.id === standaloneId).project, null, "Raw CLI output still includes explicitly tracked standalone chats.");
-  await prompt("/project task Verify the preview rollout", "--session", transcript);
+  await prompt("/projects task Verify the preview rollout", "--session", transcript);
   const store = openRegistry({ file: join(env.PI_PROJECTS_DIR, "durable-board.sqlite") });
   try {
     assert.equal(store.project("fresh").archivedAt, null);

@@ -5,6 +5,13 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Removed
+
+- The deprecated `/project` alias is gone. Update saved commands and macros to
+  use `/projects` before upgrading. Pi may treat unknown commands as prompts.
+  Projects subcommands are unchanged.
+  ([#15](https://github.com/rwjblue/pi-projects/pull/15))
+
 ## [0.3.1] - 2026-12-07
 
 ### Added
