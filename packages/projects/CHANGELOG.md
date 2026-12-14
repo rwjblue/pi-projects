@@ -21,6 +21,12 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- Tighten delegated lane timeout presets (`fast`: 15m, `heavy`: 45m), add
+  anti-churn rules to worker briefs and the coordinator playbook, and surface
+  `attemptCount` and `churnWarning` from `project_delegation` once a task hits
+  two recorded runs.
+  ([#23](https://github.com/rwjblue/pi-projects/pull/23))
+
 - Ordinary chats keep transcript compaction by default. Set
   `PI_PROJECTS_COMPACTION_SESSION_ID` to the exact saved coordinator session ID
   to opt into replacing its transcript summary with `current.md`. Do not use

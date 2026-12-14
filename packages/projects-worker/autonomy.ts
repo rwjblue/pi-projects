@@ -17,8 +17,8 @@ export const lanePresets = ["fast", "heavy"] as const;
 export type LanePreset = typeof lanePresets[number];
 
 export const LANE_TIMEOUT_MS: Record<LanePreset, number> = {
-  fast: 20 * 60_000,
-  heavy: 90 * 60_000,
+  fast: 15 * 60_000,
+  heavy: 45 * 60_000,
 };
 
 const PROFILE_RANK: Record<AutonomyProfile, number> = {
@@ -300,11 +300,18 @@ export function workerAuthorityPreamble(options: {
     ],
   };
 
+  const antiChurnRules = options.profile === "research-only" ? [] : [
+    "- Official checks only, push early: run the repository's documented local verification commands once, then push so CI and PR review judge. Do NOT run recursive local self-review loops or invent ad-hoc verification harnesses (such as custom `gates.sh` scripts) unless explicitly requested.",
+    "- Review-round cap: fix genuine CI failures and P1/P2 findings. After at most 2 push-and-review fix rounds, stop and report any remaining issues to the coordinator instead of chasing speculative edge cases.",
+    "- Scope tripwire: when fixing CI/reviews or landing an existing PR, stay strictly inside its scope. Stop and ask the coordinator before touching unrelated subsystems or more than doubling the PR's diff.",
+  ];
+
   return [
     `## Delegated Worker Authority · Project \`${options.project}\` (${lane} lane, ${timeoutMinutes}m timeout)`,
     "Use this brief only for the checked checkout and profile. Projects does not sandbox the worker or enforce its deadline; the coordinator must apply the deadline and allowed tools at launch.",
     ...(options.repoCwd ? [`- Repo: \`${options.repoCwd}\``] : []),
     ...rules[options.profile],
+    ...antiChurnRules,
     lockLine,
     "- If 1Password / Touch ID commit signing fails while unattended, stop retrying signing/pushing immediately, mark this lane blocked (`signing-required`), keep local work intact without pushing unsigned commits, and report back cleanly (you may queue up to 3–5 validated local working copies for non-overlapping tasks until signing is restored).",
   ].join("\n");
