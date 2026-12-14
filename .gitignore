@@ -1,4 +1,5 @@
 /node_modules/
 /.pi-cli/
 /dist/
+/target/
 *.tgz

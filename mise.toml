@@ -1,3 +1,4 @@
 [tools]
+rust = { version = "1.100.1", profile = "minimal", components = "clippy,rustfmt" }
 # Use the npm version bundled with this Node.js release.
 node = "26.14.0"
