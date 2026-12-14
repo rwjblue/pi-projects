@@ -96,5 +96,5 @@ before installing and starting Pi.
 - [Use Tasks, Library, and Workers](https://github.com/rwjblue/pi-projects/blob/main/packages/projects/guides/board.md).
 - [Send a handoff to another project](https://github.com/rwjblue/pi-projects/blob/main/packages/projects/guides/handoffs.md).
 - [Use Rex and Leaf](https://github.com/rwjblue/pi-projects/blob/main/packages/projects/guides/rex.md).
-- [Delegate execution with a separate worker assignment](https://github.com/rwjblue/pi-projects/blob/main/packages/projects/guides/workers.md) (macOS/Linux).
+- [Delegate from an ordinary Pi chat](https://github.com/rwjblue/pi-projects/blob/main/packages/projects/guides/workers.md).
 - [Back up, upgrade, or recover your board](https://github.com/rwjblue/pi-projects/blob/main/packages/projects/guides/storage.md).

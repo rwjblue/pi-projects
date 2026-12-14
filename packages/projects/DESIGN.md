@@ -3,7 +3,8 @@
 ## Separate entry points
 
 The Pi extension tracks ordinary saved chats, work records, and handoffs.
-It doesn't expose delegation tools or start a host. Its PRD2 registry
+Coordinators can prepare advisory delegation briefs for `pi-subagents`; the
+extension doesn't dispatch workers or start a host. Its PRD2 registry
 uses SQLite transactions for task IDs, lane ranks and history, and Library
 revisions. The read model filters retired rows. The write-side Done check
 doesn't treat the absence of a retired row from the view as proof that it
@@ -18,7 +19,8 @@ cross-store link would need explicit provenance and reconciliation of
 partial writes; the board must never invent it from a task title or a
 path found in a report.
 
-`pi-projects launch` is the worker entry point. It binds a fresh private
+The remaining managed-store tools inspect and recover stores created by the
+retired `pi-projects launch` entry point. A launch used to bind a private
 SQLite store and Unix socket to the operator objective, canonical checkout
 identity, coordinator, task, tool ceiling, expiry, and model destination.
 The coordinator is an in-memory Pi session constructed with a fixed

@@ -500,7 +500,7 @@ export function browseProjects(ctx: ExtensionCommandContext, options: Options) {
         if (options.handoffs && !managed) add("My handoffs", { kind: "handoffs" });
         add(managed ? "Change managed store…" : "Inspect a managed store…", { kind: "inspect-store" });
         if (!managed) {
-          add("Verified launch instructions", { kind: "launch-help" });
+          add("How to delegate new work", { kind: "launch-help" });
           if (!stale) add("New project…", { kind: "new-project" });
         }
 

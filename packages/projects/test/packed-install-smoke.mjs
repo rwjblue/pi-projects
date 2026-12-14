@@ -103,7 +103,7 @@ try {
   assert.equal(launch, join(dirname(host), "managed-cli.js"));
   assert.ok(host.startsWith(agent) && launch.startsWith(agent), "Managed runtime must resolve to the install, not the checkout.");
   const workerManifest = packs.get("@rwjblue/pi-projects-worker").manifest;
-  assert.deepEqual(Object.keys(workerManifest.exports), ["./registry", "./work", "./handoffs", "./inspect", "./host", "./launch"]);
+  assert.deepEqual(Object.keys(workerManifest.exports), ["./registry", "./work", "./autonomy", "./loop", "./handoffs", "./inspect", "./host", "./launch"]);
   for (const [name, target] of Object.entries(workerManifest.exports)) {
     assert.equal(target.types, target.default.replace(/\.js$/, ".d.ts"));
     assert.equal(resolvePackage(workerManifest.name + name.slice(1)), join(dirname(host), target.default));
@@ -137,6 +137,9 @@ try {
   process.stdout.write(smoke.stdout);
   const resume = await exec(join(projects, "test/coordinator-resume-smoke.mjs"), [cli, source, agent], { env });
   process.stdout.write(resume.stdout);
+  const retiredLaunch = await run(process.execPath, [join(source, projectManifest.bin["pi-projects"]), "launch", "--help"], { cwd: scratch, env }).catch(err => err);
+  assert.equal(retiredLaunch.code, 2);
+  assert.match(retiredLaunch.stderr ?? "", /pi-projects launch.*retired/);
   if (process.platform !== "win32") {
     const managed = await exec(join(projects, "test/managed-launch-smoke.mjs"), [source, ...(rex ? [rex] : [])]);
     process.stdout.write(managed.stdout);

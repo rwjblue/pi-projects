@@ -18,7 +18,7 @@ const manifest = JSON.parse(readFileSync(join(source, "package.json"), "utf8"));
 const [extension] = manifest.pi.extensions;
 const boardEntry = join(source, manifest.bin["pi-projects"]);
 const env = { ...process.env, PI_CODING_AGENT_DIR: installedAgent ?? join(scratch, "agent"), PI_PROJECTS_DIR: join(scratch, "state") };
-for (const key of ["REX_BLOCK", "REX_SERVER", "PI_PROJECTS_LAUNCH"]) delete env[key];
+for (const key of ["REX_BLOCK", "REX_SERVER", "PI_PROJECTS_LAUNCH", "PI_PROJECT_SLUG"]) delete env[key];
 const rpc = ["--mode", "rpc", "--offline", "--no-mcp", "--no-approve", "--no-skills"];
 const getCommands = JSON.stringify({ type: "get_commands" }) + "\n";
 const prompt = (message, ...args) => withRpc(cli, args, { cwd: scratch, env }, async ({ send, events }) => {
@@ -85,7 +85,10 @@ try {
     { type: "session", version: 3, id, timestamp, cwd: projectDir },
     { type: "session_info", id: "1234abcd", parentId: null, timestamp, name: "Portable chat" },
   ].map((entry) => JSON.stringify(entry)).join("\n") + "\n");
-  assert.match(await prompt("/projects create release", "--session", transcript), /Ordinary project saved.*pi-projects launch/);
+  const created = await prompt("/projects create release", "--session", transcript);
+  assert.match(created, /Project release saved \(autonomy: work-pr\)\./);
+  assert.doesNotMatch(created, /PR alerts:/, "RPC creation must not claim an active Alerts inbox");
+  assert.match(board("digest", "release"), /Project PR alerts inbox: `project:release`/, "the digest still names the intended project inbox");
   const rows = JSON.parse(board("--json", "--project=release"));
   assert.equal(rows.length, 1, "A project-scoped board excludes other chats.");
   assert.equal(rows[0].id, id, "The original chat was loaded, not forked.");
@@ -105,12 +108,16 @@ try {
       VALUES (?, 'Retired', ?, 'release', ?, 'read-only', 'old-grant', 'OLD REPORT', 1)`).run(oldId, scratch, id);
   } finally { legacy.close(); }
   await withRpc(cli, ["--session", transcript], { cwd: scratch, env }, async ({ send, events }) => {
-    for (const action of ["worker Retired", `continue ${oldId}`, "park", "deliver something"]) {
+    for (const action of ["worker Retired", `continue ${oldId}`, "deliver something"]) {
       events.length = 0;
       assert.equal((await send({ type: "prompt", message: `/projects ${action}` })).disposition, "handled");
-      assert.ok(events.some(event => event.method === "notify" && event.notifyType === "error" && /pi-projects launch/.test(event.message)),
-        `Expected /projects ${action} to refuse a retired worker command`);
+      assert.ok(events.some(event => event.method === "notify" && event.notifyType === "error" && /pi-subagents/.test(event.message)),
+        `Expected /projects ${action} to point to pi-subagents`);
     }
+    events.length = 0;
+    assert.equal((await send({ type: "prompt", message: "/projects park Check rollback plan" })).disposition, "handled");
+    assert.ok(events.some(event => event.method === "notify" && event.notifyType === "info" && /Parked .*Check rollback plan/.test(event.message)),
+      "Expected /projects park to save a parked idea");
   });
   assert.deepEqual(JSON.parse(board("--json", "--project=release")).map(row => row.id), [id]);
   assert.ok(!existsSync(join(env.PI_PROJECTS_DIR, "managed.sqlite")) && !existsSync(join(env.PI_PROJECTS_DIR, "managed.sock")),

@@ -13,7 +13,7 @@ const source = process.argv[3] ? resolve(process.argv[3]) : fileURLToPath(new UR
 const cwd = realpathSync(mkdtempSync(join(tmpdir(), "pi coordinator resume ")));
 const installedAgent = process.argv[4];
 const env = { ...process.env, PI_CODING_AGENT_DIR: installedAgent ?? join(cwd, "agent"), PI_PROJECTS_DIR: join(cwd, "state") };
-for (const key of ["REX_BLOCK", "REX_SERVER", "PI_PROJECTS_LAUNCH"]) delete env[key];
+for (const key of ["REX_BLOCK", "REX_SERVER", "PI_PROJECTS_LAUNCH", "PI_PROJECT_SLUG"]) delete env[key];
 const resolveRegistry = createRequire(join(source, "package.json")).resolve("@rwjblue/pi-projects-worker/registry");
 const { openRegistry } = await import(pathToFileURL(resolveRegistry));
 const store = openRegistry({ file: join(env.PI_PROJECTS_DIR, "durable-board.sqlite") });
@@ -119,6 +119,14 @@ try {
     assertProject();
   });
 
+  await rpc([], async ({ send, events }) => {
+    const before = await send({ type: "get_state" });
+    assert.equal((await send({ type: "prompt", message: "/projects attach never-saved" })).disposition, "handled");
+    assert.ok(events.some(e => e.method === "notify" && /no saved transcript/.test(e.message)));
+    assert.equal(store.get(before.sessionId), undefined);
+    assert.equal(store.project("never-saved"), undefined);
+  });
+
   rmSync(path);
   await refused(["--no-session"], /no saved transcript/i);
   assert.equal(existsSync(path), false);
@@ -126,7 +134,52 @@ try {
   await refused(["--no-session"], /does not match this chat/);
   assert.equal(readFileSync(path, "utf8"), transcript(other));
   assertProject();
-  console.log("Recovered the exact saved coordinator and task from blank and untracked launchers; protected live attachments, leases, and archived/missing transcripts.");
+
+  writeFileSync(path, transcript(id));
+  store.handoffs.send({ sender: other, owner: "fixture", project: slug, note: "Keep this addressed handoff." });
+  function delayedSwitch(name, cancel) {
+    const extension = join(cwd, name);
+    writeFileSync(extension, `import { mock } from "node:test";
+export default pi => {
+  const clock = Symbol.for("pi-projects.smoke.switch-clock");
+  if (!globalThis[clock]) {
+    globalThis[clock] = true;
+    mock.timers.enable({ apis: ["Date", "setInterval"], now: Date.now() });
+  }
+  pi.on("session_before_switch", () => {
+    // Simulate an operator spending more than 60 seconds in a confirmation.
+    for (let step = 0; step < 8; step++) mock.timers.tick(10_000);
+    return ${cancel ? "{ cancel: true }" : "undefined"};
+  });
+};\n`);
+    return extension;
+  }
+  const delayAndCancel = delayedSwitch("delay-and-cancel-rotation.ts", true);
+  const delayAndSwitch = delayedSwitch("delay-and-switch-rotation.ts", false);
+  await rpc(["--session", path, "--extension", delayAndCancel], async ({ send, events }) => {
+    assert.equal((await send({ type: "prompt", message: "/projects rotate" })).disposition, "handled");
+    assert.equal((await send({ type: "get_state" })).sessionId, id);
+    assert.ok(events.some(e => e.method === "notify" && /Rotation cancelled/.test(e.message)));
+    assertProject();
+  });
+  await rpc(["--session", path, "--extension", delayAndSwitch], async ({ send, events }) => {
+    assert.equal((await send({ type: "prompt", message: "/projects rotate" })).disposition, "handled");
+    const after = await send({ type: "get_state" });
+    assert.notEqual(after.sessionId, id);
+    assert.equal(store.project(slug).coordinator, after.sessionId);
+    assert.ok(events.some(e => e.method === "notify" && e.notifyType === "info" &&
+      /Rotated release.*\/agent-pr-alerts inbox.*already-unread/.test(e.message)));
+    assert.ok(!events.some(e => e.method === "notify" && e.notifyType === "error"));
+    assert.equal(store.get(id).unreadHandoffs, 1);
+    assert.equal(store.get(id).project, slug, "the old transcript and addressed handoffs remain on the board");
+  });
+  const rotated = store.project(slug).coordinator;
+  await rpc(["--session", path], async ({ send }) => {
+    assert.equal((await send({ type: "prompt", message: `/projects attach ${slug}` })).disposition, "handled");
+    assert.equal(store.project(slug).coordinator, id);
+    assert.equal(store.get(rotated).project, slug, "replacing a closed coordinator keeps its chat on the board");
+  });
+  console.log("Recovered the exact saved coordinator and task from blank and untracked launchers; protected live attachments, leases, archived/missing transcripts, and delayed rotation.");
 } finally {
   store.close();
   rmSync(cwd, { recursive: true, force: true });

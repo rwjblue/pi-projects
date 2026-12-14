@@ -26,7 +26,7 @@ export function chatTranscript(chat: Pick<Chat, "path" | "id">) {
 
 export function resumePath({ chat, idle, exists = existsSync }: { chat: Chat; idle: boolean; exists?: typeof existsSync }) {
   if (chat.attached) throw new Error("This chat is already open in another terminal.");
-  if (chat.mode != null) throw new Error("Retired worker chats cannot be resumed. Use pi-projects launch.");
+  if (chat.mode != null) throw new Error("Retired worker chats cannot be resumed.");
   if (!idle) throw new Error("Wait for the current turn to finish before switching chats.");
   return savedTranscript(chat.path, exists);
 }

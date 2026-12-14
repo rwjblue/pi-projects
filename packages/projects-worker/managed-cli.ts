@@ -11,12 +11,8 @@ import { uuid } from "./durable-protocol.ts";
 import { managedProtocolVersion, sendManaged, workerVersion, type ManagedRequest } from "./managed-wire.ts";
 import { defaultFile } from "./registry.ts";
 
-const help = `Usage: pi-projects launch --store NEW_DIR --preset local|inspect --url URL --model ID --objective TEXT
-  Optional: --cwd PATH --minutes N --tools read,edit,write,bash | --no-tools
-  Local tools: Bash has your account's access, including Projects state. Not a sandbox.
-  Inspect: regular-text reads, not confined to the checkout. No shell, edit or write.
-  Use a literal PI_PROJECTS_MANAGED_KEY if your endpoint needs it; no Pi auth/profile is loaded.
-  No resume, reload, alternate model, native worker, or old-store import.
+const help = `Inspect or recover an existing managed worker store.
+For new work, attach a saved Pi chat with /projects attach or create one with /projects new, then use pi-subagents.
 Usage: pi-projects COMMAND --store DIR [options]
   status [--json] | inspect --worker ID | stop --worker ID | revoke
   narrow --tools LIST | steer --worker ID --run ID --text TEXT

@@ -18,6 +18,7 @@ const manifest = JSON.parse(readFileSync(join(pkg, "package.json"), "utf8"));
 const tmp = realpathSync(mkdtempSync("/tmp/ppt-"));
 const bin = join(tmp, "bin"), profile = join(tmp, "profile"), state = join(tmp, "state with spaces"), cwd = join(tmp, "checkout");
 const socket = `unix://${tmp}/rex.sock`, config = join(tmp, "rex.lua");
+const maxWindows = 4;
 for (const dir of [bin, profile, cwd]) mkdirSync(dir);
 symlinkSync(rex, join(bin, "rex"));
 if (leaf) symlinkSync(leaf, join(bin, "leaf"));
@@ -67,7 +68,7 @@ writeFileSync(join(profile, "models.json"), JSON.stringify({ providers: { fixtur
 } } }));
 writeFileSync(join(profile, "settings.json"), JSON.stringify({ defaultProvider: "fixture", defaultModel: "fixture", quietStartup: true, doubleEscapeAction: "none" }));
 const server = spawn(rex, ["server", "run", "--listen", socket, "--state-dir", join(tmp, "rex-state"), "--restore=false",
-  "--log-level", "warn", "--config", config], { cwd: tmp, env });
+  `--max-windows=${maxWindows}`, "--log-level", "warn", "--config", config], { cwd: tmp, env });
 let serverLog = "";
 server.stderr.on("data", chunk => { serverLog += chunk; }); server.stdout.resume();
 const run = promisify(execFile);
@@ -224,8 +225,37 @@ try {
   await key(blank.pane, "y");
   await until(contains(blank.pane, "Marked the result read."), "Acknowledgment didn't clear the ordinary result", blank.pane);
   assert.equal(savedChat().state, "idle");
+
+  // Fill a separate project home so the server rejects window creation
+  // before spawning Pi, after Projects reserves the replacement ticket.
+  const { session_id: fullHome } = await rxJSON("new", "Full project home", "--json", "--keep-open", "--shell=none", "--", "/usr/bin/true");
+  for (let i = 1; i < maxWindows; i++) {
+    await rx("window", "new", "-s", fullHome, "--keep-open", "--shell=none", `Fixture ${i}`, "--", "/usr/bin/true");
+  }
+  const homeBefore = await layout(fullHome);
+  assert.equal(homeBefore.length, maxWindows);
+  const remember = openRegistry({ file, existing: true });
+  try { remember.work.rememberHome("release", remember.work.home("release").key, fullHome); }
+  finally { remember.close(); }
+  await submit(pane, "/projects rotate");
+  await until(contains(pane, `maximum of ${maxWindows} windows`), "Pi did not report the pre-pane failure", pane);
+  assert.deepEqual((await layout(fullHome)).map(pane => pane.block_id), homeBefore.map(pane => pane.block_id), "Rex did not create a replacement pane");
+  const afterRefusal = readRegistry({ file });
+  try {
+    assert.equal(afterRefusal.project("release").coordinator, id);
+    assert.equal(afterRefusal.get(id).block, pane);
+    const staged = afterRefusal.list("release").find(chat => chat.id !== id);
+    assert.ok(staged && staged.state === "queued" && !staged.attached && staged.parent === id);
+  } finally { afterRefusal.close(); }
+  await submit(pane, "/projects task Still coordinator after failed rotation");
+  await until(() => {
+    const check = readRegistry({ file });
+    try { return check.work.tasks("release").some(task => task.title === "Still coordinator after failed rotation"); }
+    finally { check.close(); }
+  }, "The outgoing coordinator lost task authority after a failed Rex launch", pane);
+
   assert.deepEqual(failures, []);
-  console.log(`Packed Rex: blank browse without writes, active and archived Tasks, ordinary result acknowledgment, saved revision Reader, ${leaf ? "real Markdown and HTML in Leaf" : "HTML fallback without Leaf"}, and no auto-open based on stale session focus.`);
+  console.log(`Packed Rex: blank browse without writes, active and archived Tasks, ordinary result acknowledgment, saved revision Reader, ${leaf ? "real Markdown and HTML in Leaf" : "HTML fallback without Leaf"}, no auto-open based on stale session focus, and a failed pre-pane rotation that kept its live coordinator.`);
 } catch (error) { throw new Error(`${error.message}\n${serverLog}`, { cause: error }); }
 finally {
   hold.resolve(); model.closeAllConnections(); await new Promise(resolve => model.close(resolve));

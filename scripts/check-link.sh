@@ -13,7 +13,14 @@ printf '%s\n' '{"private":true}' > package.json
 npm link --ignore-scripts --no-save --no-audit --no-fund "$root/packages/projects"
 test "$(npm exec --offline -- pi-projects --json)" = '[]'
 
-npm exec --offline -- pi-projects launch --help | grep -q 'Usage: pi-projects launch'
+test "$(npm exec --offline -- pi-projects digest)" = 'No Projects registry exists.'
+test ! -e "$PI_PROJECTS_DIR"
+status=0
+retired="$(npm exec --offline -- pi-projects launch --help 2>&1)" || status=$?
+test "$status" -eq 2
+[[ "$retired" == *'pi-projects launch'*'has been retired'*'/projects attach'* ]]
+recovery="$(npm exec --offline -- pi-projects status --help)"
+[[ "$recovery" == *'existing managed worker store'*'pi-subagents'* && "$recovery" != *'pi-projects launch'* ]]
 
 EXPECTED_ROOT="$root" node --input-type=module <<'NODE'
 import assert from "node:assert/strict";

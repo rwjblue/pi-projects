@@ -35,6 +35,8 @@ export type Task = {
   owner: string; nextAction: string; verification: string | null; updated: number;
   label: string; rank: number; blocker: string | null;
 };
+export type DigestTask = Pick<Task, "label" | "title">;
+export type ActiveDigestTask = DigestTask & Pick<Task, "status" | "nextAction" | "blocker">;
 export type EntryInfo = {
   id: string; project: string; task: string | null; title: string; kind: typeof entryKinds[number];
   status: "draft" | "accepted" | "superseded" | "published"; source: string | null; updated: number;
@@ -69,8 +71,9 @@ export function documentReference(entry: Pick<EntryInfo, "project" | "id" | "rev
   return `/projects open ${entry.project} --document ${entry.id}@${entry.revision}`;
 }
 
-export function createWork({ statement, tx, row, project, now, alive, chatState }:
-  RegistryServices & { chatState: (row: NonNullable<ReturnType<RegistryServices["row"]>>) => State }) {
+export function createWork({ statement, tx, row, project, now, alive, chatState, refreshTaskDigest }:
+  RegistryServices & { chatState: (row: NonNullable<ReturnType<RegistryServices["row"]>>) => State;
+    refreshTaskDigest: (project: string, cwd: string) => void }) {
   function coordinator(chat: string, attachment: string) {
     const self = row(chat);
     const record = self?.project && project(self.project);
@@ -118,6 +121,23 @@ export function createWork({ statement, tx, row, project, now, alive, chatState 
     },
     tasks: (scope?: string | null) => statement<TaskRow>(`${cards} ${scope ? "WHERE t.project=?" : ""} ORDER BY c.rank,t.id`)
       .all(...(scope ? [scope] : [])).map(taskView),
+    digestTasks(scope: string) {
+      const limits = { active: 10, planned: 8, done: 5 };
+      const from = "FROM project_tasks t JOIN task_cards c ON c.task=t.id";
+      const active = statement<ActiveDigestTask>(`SELECT c.label,t.title,t.status,t.next_action AS nextAction,c.blocker ${from}
+        WHERE t.project=? AND t.status IN ('in-flight','blocked') ORDER BY c.rank,t.id LIMIT ?`).all(scope, limits.active + 1);
+      const planned = statement<DigestTask>(`SELECT c.label,t.title ${from}
+        WHERE t.project=? AND t.status='planned' ORDER BY c.rank,t.id LIMIT ?`).all(scope, limits.planned + 1);
+      const done = statement<DigestTask>(`SELECT c.label,t.title ${from}
+        LEFT JOIN task_history done ON done.sequence=(SELECT sequence FROM task_history
+          WHERE task=t.id AND kind IN ('create','move','import') ORDER BY sequence DESC LIMIT 1)
+        WHERE t.project=? AND t.status='done' ORDER BY COALESCE(done.at,t.updated) DESC,done.sequence DESC,t.id LIMIT ?`).all(scope, limits.done + 1);
+      return {
+        active: { items: active.slice(0, limits.active), more: active.length > limits.active },
+        planned: { items: planned.slice(0, limits.planned), more: planned.length > limits.planned },
+        done: { items: done.slice(0, limits.done), more: done.length > limits.done },
+      };
+    },
     libraryIndex: (scope?: string | null) => statement<EntryInfo>(`SELECT ${documents} ${revisions}
       WHERE ${head} ${scope ? "AND e.project=?" : ""} ORDER BY e.updated DESC,e.id`).all(...(scope ? [scope] : [])),
     library: (scope?: string | null) => statement<Entry>(`SELECT ${documents},v.body,v.fallback ${revisions}
@@ -148,7 +168,7 @@ export function createWork({ statement, tx, row, project, now, alive, chatState 
       });
     },
     reorderTask(chat: string, attachment: string, id: string, expected: number, expectedRank: number, direction: -1 | 1) {
-      return tx(() => {
+      const changed = tx(() => {
         const self = coordinator(chat, attachment);
         const card = task(id, self.project);
         if (card.updated !== expected || card.rank !== expectedRank || (direction !== -1 && direction !== 1)) {
@@ -157,15 +177,17 @@ export function createWork({ statement, tx, row, project, now, alive, chatState 
         const lane = statement<TaskRow>(`${cards} WHERE t.project=? AND t.status=? ORDER BY c.rank,t.id`).all(self.project, card.status);
         const from = lane.findIndex(t => t.id === card.id);
         const target = lane[from + direction];
-        if (!target) return false;
+        if (!target) return;
         [lane[from], lane[from + direction]] = [target, card];
         for (const [index, item] of lane.entries()) statement("UPDATE task_cards SET rank=? WHERE task=?").run(index, item.id);
         event(card.id, chat, "reorder", `Moved ${direction < 0 ? "up" : "down"} in the lane.`);
-        return true;
+        return self;
       });
+      if (changed) refreshTaskDigest(changed.project, changed.cwd);
+      return Boolean(changed);
     },
     saveTask(chat: string, attachment: string, spec: TaskDraft) {
-      return tx(() => {
+      const { saved, cwd, changed } = tx(() => {
         const self = coordinator(chat, attachment);
         const previous = spec.id ? task(spec.id, self.project) : undefined;
         if (spec.expected !== undefined && previous?.updated !== spec.expected) throw new Error("Task changed. Review it again before saving.");
@@ -178,6 +200,10 @@ export function createWork({ statement, tx, row, project, now, alive, chatState 
         if (spec.placement !== undefined && spec.placement !== "top" && spec.placement !== "bottom") throw new Error("Choose top or bottom placement.");
         let verification = null;
         if (status === "done" && previous?.status !== "done") {
+          const delegated = previous && statement(`SELECT 1 FROM project_runs
+            WHERE project=? AND task IN (?, ?) AND status IN ('running','waiting','blocked') LIMIT 1`)
+            .get(self.project, previous.id, previous.label);
+          if (delegated) throw new Error("Settle the task's delegated runs before closing it.");
           const links = statement<{ id: string }>(`SELECT c.id FROM task_chats tc JOIN chats c ON tc.chat=c.id
             WHERE tc.task=? AND c.project=?`).all(id, self.project);
           for (const { id: chatId } of links) {
@@ -206,7 +232,7 @@ export function createWork({ statement, tx, row, project, now, alive, chatState 
             statement("UPDATE task_cards SET rank=? WHERE task=?").run(laneRank(self.project, status, spec.placement), id);
             event(id, chat, "reorder", `Moved to ${spec.placement} of lane.`);
           }
-          return taskView(task(id, self.project));
+          return { saved: taskView(task(id, self.project)), cwd: self.cwd, changed: Boolean(spec.placement) };
         }
         const rank = transitioning || spec.placement ? laneRank(self.project, status, spec.placement) : previous!.rank;
         statement(`INSERT INTO project_tasks(id,project,title,outcome,status,owner,next_action,verification,updated)
@@ -222,8 +248,10 @@ export function createWork({ statement, tx, row, project, now, alive, chatState 
           .filter(Boolean).join("; ") : "";
         event(id, chat, !previous ? "create" : transitioning ? "move" : "edit", !previous ? `Created in ${status}.` : transitioning
           ? `${previous.status} → ${status}${changes ? ` · ${changes}` : ""}` : changes);
-        return taskView(task(id, self.project));
+        return { saved: taskView(task(id, self.project)), cwd: self.cwd, changed: true };
       });
+      if (changed) refreshTaskDigest(saved.project, cwd);
+      return saved;
     },
     saveEntry(chat: string, attachment: string, spec: EntryDraft) {
       return tx(() => {

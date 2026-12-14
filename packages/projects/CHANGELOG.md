@@ -5,12 +5,39 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Attach or rotate a coordinator from an ordinary Pi chat with `/projects`.
+  Set a project autonomy profile, park and page through side ideas, and inspect
+  or resume from a bounded `current.md` digest. The digest flags omitted items,
+  and compaction keeps the transcript if the saved snapshot is stale. Delegation
+  briefs default to a `work-pr` ceiling and require explicit repository policy
+  for higher autonomy, including in linked worktrees. Settle tracked runs before rotation; recent PR
+  links remain in the digest. The old chat stays coordinator until the fresh
+  chat attaches, and Projects warns if unread project handoffs are left behind.
+  Verify the project PR alerts inbox so watches can follow the new coordinator,
+  and check its inbox for alerts that arrived during the switch.
+  ([#21](https://github.com/rwjblue/pi-projects/pull/21))
+
+### Changed
+
+- Ordinary chats keep transcript compaction by default. Set
+  `PI_PROJECTS_COMPACTION_SESSION_ID` to the exact saved coordinator session ID
+  to opt into replacing its transcript summary with `current.md`. Do not use
+  bounded-compaction's separate file fallback for this: it is process-wide
+  and can replace the summary after switching chats.
+  ([#21](https://github.com/rwjblue/pi-projects/pull/21))
+
 ### Removed
 
 - The deprecated `/project` alias is gone. Update saved commands and macros to
   use `/projects` before upgrading. Pi may treat unknown commands as prompts.
   Projects subcommands are unchanged.
   ([#15](https://github.com/rwjblue/pi-projects/pull/15))
+
+- The standalone `pi-projects launch` command is retired. Use
+  `/projects attach <slug>` in a saved Pi chat or `/projects new <slug>`
+  for a fresh chat, then delegate through `pi-subagents`. ([#21](https://github.com/rwjblue/pi-projects/pull/21))
 
 ## [0.3.1] - 2026-12-07
 

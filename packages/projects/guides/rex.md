@@ -19,10 +19,9 @@ an ordinary chat doesn't restart work and doesn't require opening the
 coordinator first. If Rex can't confirm a launch, check the existing pane
 before retrying.
 
-Verified assignments (`pi-projects launch`) are separate from Rex Pi tabs.
-Reopening a used launch is refused. Inspect its saved ledger with
-`/projects workers --store /absolute/directory` or use the
-[launch's own controls](workers.md) for live actions.
+Stores from the retired `pi-projects launch` command cannot be resumed in
+Rex. Inspect a saved ledger with `/projects workers --store /absolute/directory`
+or use the [managed-store controls](workers.md#recover-an-existing-managed-worker-store).
 
 ## Open a saved Library file in Leaf
 
