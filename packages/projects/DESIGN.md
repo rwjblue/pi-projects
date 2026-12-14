@@ -1,75 +1,64 @@
-# Pi Projects design
+# Pi Projects Design
 
-## Separate entry points
+## Unified Coordinator Loop
 
-The Pi extension tracks ordinary saved chats, work records, and handoffs.
-Coordinators can prepare advisory delegation briefs for `pi-subagents`; the
-extension doesn't dispatch workers or start a host. Its PRD2 registry
-uses SQLite transactions for task IDs, lane ranks and history, and Library
-revisions. The read model filters retired rows. The write-side Done check
-doesn't treat the absence of a retired row from the view as proof that it
-settled. There is no standalone worker attachment client, dashboard, or
-legacy approval engine in the installed package.
+Pi Projects attaches directly to **ordinary Pi TUI chats** rather than
+maintaining a separate bare REPL or model transport. A project has a durable
+logical identity (slug) in SQLite; its attached coordinator chat is disposable
+and replaceable via `/projects rotate`.
 
-The Workers tab can open one explicitly selected managed ledger for
-read-only status. This does not mix ordinary task IDs with synthetic
-assignment IDs, pin Library revisions into grants, or look up a Durable
-transcript. Managed launches and their controls stay separate. A future
-cross-store link would need explicit provenance and reconciliation of
-partial writes; the board must never invent it from a task title or a
-path found in a report.
+## Storage and Projections
 
-The remaining managed-store tools inspect and recover stores created by the
-retired `pi-projects launch` entry point. A launch used to bind a private
-SQLite store and Unix socket to the operator objective, canonical checkout
-identity, coordinator, task, tool ceiling, expiry, and model destination.
-The coordinator is an in-memory Pi session constructed with a fixed
-resource loader and certified executors; there is no attach, reload, or
-resume path. The worker host starts a fresh Durable conversation for each
-run, with the pinned objective above the delegated brief. The verified
-native tools in both sessions share executors. They are not an OS sandbox.
-See the [worker guide](guides/workers.md) for the trust model.
+The local PRD2 SQLite registry (`durable-board.sqlite`) stores:
 
-## Admission and recovery
+- Projects, attached chat leases, task cards (`project_tasks`, `task_cards`,
+  `task_history`), immutable Library revisions (`project_library`,
+  `library_revisions`), and passive cross-project handoffs (`handoffs`).
+- Coordinator-loop state (`project_settings`, `project_runs`, `project_parked`),
+  created idempotently on existing PRD2 registries with no offline migration.
 
-The host holds the store's SQLite writer lock for its lifetime; the
-coordinator reserves immutable worker scopes and dispatch commands in the
-authority ledger. The socket applies a reservation by exact worker and
-dispatch IDs. After claiming preparation, the host checks Durable's
-admission receipt against the saved command before recording start. A
-receipt alone, including one observed after a lost reply, can't arm a
-run. The worker waits for live start before it can send its first request.
+Every mutation atomically renders `<registryDir>/projects/<slug>/current.md`
+(bounded to ~4,800 chars: effective autonomy profile, active/blocked tasks,
+active runs with short run IDs and resolved task labels, planned queue, parked
+ideas, and recent completions). SQLite remains canonical; `current.md` is a
+pure projection used for <50ms bounded compaction and terminal digests
+(`pi-projects digest`).
 
-Run start, closure, and the next native tool or model send are ordered by
-ledger transactions. The live ceiling intersects the launch maximum, the
-installed tools, and the originally requested worker subset. Narrowing
-closes incompatible runs. Admitted operations retain a marker until
-return; closure cannot undo their side effects. One writer slot per
-launch checkout is reserved for managed workers, not coordinator or
-external edits. A restart opens in cleanup mode only; the host never
-replays an interrupted dispatch, tool, or send. If the operation can't be
-confirmed, the operator can reconcile and discard the exact marker.
+## Runtime Bridges
 
-An answer matches the run and sleeping question revision and does not
-renew expiry. Steering appends only at a post-tool boundary of the
-targeted run. Unlike Durable's generic steer queue, it can't become an
-input to a later run. There is no Send or Follow-up route.
+Attaching a saved Pi chat as coordinator of `<slug>` wires two optional
+process-local extension bridges cleanly via well-known global symbols:
 
-## Model and report boundary
+- **Bounded compaction (`Symbol.for("pi.bounded-compaction.handoff.v1")`):**
+  supplies the live `current.md` snapshot so context compaction runs in <50ms
+  without additive LLM summary snowballing. Rex launches also pass
+  `PI_COMPACTION_HANDOFF_FILE`.
+- **PR alerts (`Symbol.for("pi.agent-pr-alerts.bridge.v1")` /
+  `Symbol.for("pi.agent-pr-alerts.consumer.v1")`):** binds `agent-pr-alerts` to
+  the stable consumer `project:<slug>` instead of `pi:<sessionId>`, so open PR
+  watches and unread deliveries survive `/projects rotate`.
 
-The last handoff uses one direct Chat Completions transport with an exact
-URL and model, literal credentials, and no redirects or provider fallback.
-It checks the advertised tools and live grant before making the request.
-No automatic or project-tool path imports context from another launch.
+## Autonomy Profiles and Repo Ceilings
 
-`needs-you` is projected while the matching question is parked. A
-`ready` or `done` handback is a draft until the same Durable submission
-settles successfully and the host confirms it under the open run fence.
-The local board, overview, bounded wait, and coordinator updates share that
-projection. An idle attached coordinator may summarize a settled report
-once using only the overview tool. An automatic summary is not
-authorization to invoke native tools or dispatch again.
+Projects defaults every project to `work-pr` (draft PRs, single-commit shape,
+autonomous CI/bot-review fixes, never auto-land). Higher autonomy
+(`personal-autoland`, `personal-direct`) is opt-in per project and hard-clamped
+by a repo ceiling resolved from `AGENTS.local.md` → `CLAUDE.local.md` →
+`AGENTS.md` up to the `.jj` / `.git` root:
 
-Ordinary handoffs remain human-addressed, passive messages. The next user
-turn can include unread context by receipt without waking the receiving
-chat. No legacy worker inbox is read.
+1. Explicit `pi-autonomy-ceiling: <profile>` (or `autonomy-ceiling: <profile>`).
+2. `commit-message-default: auto` → ceiling `personal-autoland`.
+3. Otherwise → ceiling `work-pr`.
+
+Delegation runs through `pi-subagents` using authority preambles generated by
+`project_delegation` (`fast` 20m / `heavy` 90m lane presets, OS `flock`
+serialization via `with-lock`, and clean `signing-required` handling on
+1Password lockouts).
+
+## Passive Handoffs & Legacy Retirement
+
+- Cross-project handoffs remain human-addressed and passive: they surface on
+  the receiving chat's next human turn without waking idle coordinators.
+- The standalone `pi-projects launch` bare REPL host is retired; read-only
+  inspection/cleanup of archived launch stores (`status --store`,
+  `cleanup --store`, `/projects workers --store`) remains intact for recovery.

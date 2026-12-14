@@ -1,101 +1,142 @@
-# Delegate work from Pi
+# Delegation, Autonomy Profiles, and Rotation
 
-For new work, run `/projects attach <slug>` in a saved Pi chat or
-`/projects new <slug>` to start fresh. Set the project's autonomy with
-`/projects profile`, then ask the coordinator to prepare a `project_delegation`
-brief. Put the returned `preamble` at the start of the `pi-subagents` task,
-set the run's `timeoutMs`, verify the worker's tools against the permitted
-capabilities, and apply the suggested `with-lock`.
-Projects does not launch or sandbox workers or enforce their deadlines. Without
-an explicit `pi-autonomy-ceiling` in repository policy, the ceiling is `work-pr`.
-Write the ceiling as an unindented declaration outside Markdown or HTML code examples. Conflicting
-or invalid declarations in one file fail closed to `research-only`.
-`commit-message-default` controls commit wording, not repository authority.
+Pi Projects delegates work directly from an ordinary attached coordinator chat
+using `pi-subagents` and `with-lock`, bounded by an explicit **autonomy
+profile** and a **repo-level ceiling**.
 
-Record progress back on the project board. Before calling `agent_pr_watch` for
-a verified PR URL, confirm that Agent PR Alerts is using `project:<slug>`.
-If attaching changes the active consumer, reconcile the previous inbox's
-watches and unread deliveries. If the active inbox differs or rotation reports
-a saved consumer, reconcile it, then run `/agent-pr-alerts consumer default`
-in that chat. Projects does not copy watches between inboxes. After changing
-consumers, a matching name or a fresh turn may not restore alert tools or
-wakes. Follow the Alerts recovery notice, reopen the session if required,
-and verify the inbox before relying on watches. A successful read-only
-Alerts inbox tool call in the correct binding confirms the agent tool can
-access that inbox. When the tool is not verified, use the explicit
-`/agent-pr-alerts` commands or ask the operator.
+## 1. Choose an autonomy profile (Personal vs. Work)
 
-Settle tracked runs before rotating, and check untracked workers yourself:
-replacing an ordinary Pi chat can stop work owned by that chat. If a handoff reports
-an unconfirmed coordinator launch, retry after the coordinator opens. For older
-run history, pass `nextBefore` from `project_delegation` list as `before`
-with the same filters. `current.md` retains recent PR links even after the
-worker runs settle. After rotation, verify the selected project inbox
-and run `/agent-pr-alerts inbox`; already-unread updates may not wake the new chat.
+Every project defaults to **`work-pr`**—safe for employer and upstream OSS
+repositories—until you explicitly change it with `/projects profile <level>` or
+`project_profile`:
 
-Run `/projects park` to review parked ideas, then use the displayed
-`/projects park --page N` command for older ideas. `project_park` returns
-`nextPage` when another page is available.
+| Profile | Commits & PRs | CI & Bot Reviews | Merging / Landing |
+| --- | --- | --- | --- |
+| `research-only` | No commits or PRs | N/A | Never |
+| `work-pr` *(default)* | Single-commit **draft** PRs | Autonomously fix CI + bot review findings | **Never auto-lands.** Stop at green PR for human review + explicit merge. |
+| `personal-autoland` | Auto commits, **ready** PRs | Autonomously fix CI + Codex findings | Auto squash-merge once CI + exact-head review are green. |
+| `personal-direct` | Direct commits to trunk | Run local checks before push | Direct push to `main` (generated repos / authorized personal config). |
 
-To replace the transcript summary with `current.md` when using bounded
-compaction, start Pi with `PI_PROJECTS_COMPACTION_SESSION_ID` set to the exact
-saved coordinator session ID. The provider uses the latest pre-rendered digest,
-refreshed by Projects outside compaction. Other sessions keep normal transcript compaction,
-including the fresh chat after `/projects rotate`. Do not use bounded-compaction's
-separate file fallback for this: that fallback survives session switches.
+Tagging/publishing releases, Fastmail delivery, live registry migrations, and
+external upstream PRs remain human-gated under **every** profile.
 
-## Recover an existing managed worker store
+### Repo-level ceilings (why work repos stay safe)
 
-The standalone `pi-projects launch` command is retired. The commands below
-inspect or recover an existing managed store on macOS or Linux; they cannot
-start a new assignment. If `pi-projects` is not on your PATH, use
-`npm exec --package @rwjblue/pi-projects -- pi-projects` in place of the binary.
+Projects resolves a hard ceiling by walking up from the project's `repoCwd` to
+the `.jj` / `.git` root and checking `AGENTS.local.md` → `CLAUDE.local.md` →
+`AGENTS.md`:
 
-### Check work or intervene
+1. If any file declares `pi-autonomy-ceiling: <profile>` (or
+   `autonomy-ceiling: <profile>`), that is the maximum allowed profile.
+2. Otherwise, if a file declares `commit-message-default: auto`, the ceiling is
+   `personal-autoland`.
+3. Otherwise, the ceiling is **`work-pr`**.
 
-The launch's `/projects` board shows the operator objective, checkout,
-model destination, tool ceiling, expiry, and worker status. `/stop WORKER_ID`
-closes one worker's authority; `/revoke` closes the whole launch. This
-blocks the **next** tool call or model send; it can't undo an already
-admitted effect. `needs-you` shows a parked question. A `ready` or `done`
-report is a draft until its matching run settles successfully. Only
-successfully settled reports reach the coordinator, and an automatic
-summary cannot launch work or invoke native tools.
+If you run `/projects profile personal-autoland` inside a work repo whose
+ceiling is `work-pr`, Projects saves your request but **clamps the effective
+profile to `work-pr`** and warns you.
 
-Use the local CLI from another terminal. Copy the full worker, question, and
-run IDs from status or inspect:
-
-```sh
-pi-projects status --store "$store"
-pi-projects inspect --store "$store" --worker "$worker"
-pi-projects narrow --store "$store" --tools read
-pi-projects answer --store "$store" --worker "$worker" \
-  --question "$question" --text 'Use the preview environment.'
-pi-projects steer --store "$store" --worker "$worker" \
-  --run "$run" --text 'Include the exact check output.'
+```markdown
+<!-- In a work or upstream repo's AGENTS.local.md -->
+pi-autonomy-ceiling: work-pr
 ```
 
-Narrowing closes workers whose original tools no longer fit. Steering can
-reach the exact live run at a post-tool boundary; it won't turn into a new
-prompt after the run ends. There is no Send or queued Follow-up. One
-managed worker with mutation tools or Bash can hold the checkout's writer
-slot on this host. Inspectors can work alongside it. This doesn't
-arbitrate with coordinator edits, separate launches, or other processes.
+```markdown
+<!-- In a generated personal repo's AGENTS.md -->
+pi-autonomy-ceiling: personal-direct
+```
 
-### Close or recover
+## 2. Delegate workers with `project_delegation` + `pi-subagents`
 
-Admitted workers can finish after their old coordinator exits, until the
-original expiry. Answers and steering don't extend it. You cannot resume
-that coordinator in Pi or import its history, reports, or handoffs into an
-ordinary project.
+When the coordinator dispatches a worker via `pi-subagents`:
 
-If the host exits unexpectedly, use `pi-projects cleanup --store "$store"`.
-It can inspect and settle interrupted runs, never re-arm them. Check
-`status` before acting on any unconfirmed result; don't repeat an unconfirmed
-dispatch. An unsettled tool or model send holds its slot. Stop the run,
-inspect possible effects, then acknowledge the exact operation with
-`pi-projects discard --store "$store" --worker "$worker" --marker "$marker"`.
-This releases its slot, not the effect, and does not replay it.
-Use `pi-projects shutdown --store "$store"` when no work remains.
+1. **Generate the authority preamble** with
+   `project_delegation({ action: "brief", lane: "fast" | "heavy", lockName?: "..." })`:
+   - `fast` lane: 20-minute timeout preset (routine PRs, TS migrations, small fixes).
+   - `heavy` lane: 90-minute timeout preset (Ghidra probes, heavy test suites).
+   - Injects the exact authority rules for the effective autonomy profile so
+     workers don't pause unnecessarily on routine commits/PRs—and never
+     overstep `work-pr`.
+   - Includes `with-lock <name> -- <cmd>` instructions for shared local
+     resources (such as `with-lock ghidra -- ...` or
+     `with-lock repo-check:my-repo -- mise run check`), eliminating manual
+     coordinator mutex round-trips.
+2. **Record the run on the board** with
+   `project_delegation({ action: "record", runId, task, lane, workspace, prUrl, status, note })`.
+   Task UUIDs automatically normalize to their short board labels (`FD-9`,
+   `FT-18`), and `current.md` updates immediately.
+3. **Keep a planned backlog.** Maintain 3–5 upcoming items in `project_task`
+   with `status: "planned"` so `current.md` preserves the queue across
+   fast-path compactions.
 
-Stop any older host with its matching install before sharing its checkout.
+## 3. Park side ideas without derailing active lanes
+
+When you drop a tangent, voice-dump note, or follow-up thought mid-stream:
+
+- From chat: `/projects park Check 60m SWR scan later` (or `/projects park` to
+  list open parked ideas).
+- From the model: `project_park({ title, note })`,
+  `project_park({ action: "list" })`, or
+  `project_park({ action: "update", id, status: "promoted" | "dismissed" })`.
+
+Parked items appear in `## Parked Ideas (Inbox)` inside `current.md` until you
+promote or dismiss them.
+
+## 4. Check status and morning briefings
+
+- **Inside Pi:** `/projects` (full TUI) or `/projects digest` (refreshes and
+  prints `current.md`).
+- **From any terminal:**
+
+```sh
+pi-projects digest            # all active projects
+pi-projects digest ft891-dsp  # one project
+```
+
+## 5. GitHub PR alerts and green-CI timing
+
+While attached to `<slug>`, `agent-pr-alerts` automatically binds to consumer
+**`project:<slug>`**:
+
+- Call `agent_pr_inbox({})` (no arguments) to list unread deliveries, then
+  `agent_pr_ack({ all: true })` (or `delivery_ids`) once handled.
+- Use `agent_pr_unwatch({ target })` to clean up finished landing-commit
+  watches so they stop polling GitHub.
+- `agent-pr-alerts` wakes on failures, recoveries, reviews, and comments—not on
+  initial `pending → green` CI. When waiting only for initial green CI on an
+  already-reviewed PR, schedule a short check (`gh pr checks`) instead of
+  waiting passively.
+
+## 6. Rotate to a fresh coordinator chat
+
+When a long-lived coordinator chat gets cluttered or approaches high context:
+
+```text
+/projects rotate
+```
+
+Projects writes a fresh `current.md`, creates a new saved Pi session, atomically
+moves `projects.coordinator` to it, and opens it in Rex (or switches to it
+outside Rex) with `PI_PROJECT_SLUG=<slug>` and `PI_COMPACTION_HANDOFF_FILE`
+already set. All tasks, Library revisions, parked ideas, active run records,
+and `project:<slug>` PR watches carry over cleanly.
+
+## 7. Unattended 1Password signing lockouts
+
+If SSH/1Password commit signing expires overnight or while you're on iPad:
+
+- Workers and coordinators stop retrying signing/pushing immediately and mark
+  the affected task/run `blocked` (`signing-required`) without pushing unsigned
+  commits.
+- If non-overlapping local work remains, the coordinator may queue up to 3–5
+  validated local working copies, then pause cleanly with a summary table.
+- Once you unlock 1Password, tell the coordinator signing is restored to sign,
+  push, and land the queued work.
+
+## Retired `pi-projects launch`
+
+The standalone `pi-projects launch` bare REPL host is retired. Running
+`pi-projects launch` exits with a pointer to `/projects new <slug>` /
+`/projects attach <slug>`. If you still have an archived store from an older
+version, `pi-projects status --store <dir>` and `pi-projects cleanup --store <dir>`
+remain available for offline inspection and cleanup.
