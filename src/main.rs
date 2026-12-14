@@ -92,6 +92,19 @@ enum Commands {
         backup: PathBuf,
     },
 
+    /// Version-matched embedded agent skill commands
+    Skill {
+        #[command(subcommand)]
+        cmd: SkillCmd,
+    },
+
+    /// Run the unified multi-project stdio MCP server
+    Mcp {
+        /// Expose only read-only tools and reject all mutations
+        #[arg(long)]
+        read_only: bool,
+    },
+
     /// Project & chat lifecycle commands
     Project {
         #[command(subcommand)]
@@ -132,6 +145,18 @@ enum Commands {
     Handoff {
         #[command(subcommand)]
         cmd: HandoffCmd,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum SkillCmd {
+    /// Print the version-matched operational agent guide to stdout without touching disk
+    Show,
+    /// Install the discoverable SKILL.md stub into skills directories safely
+    Install {
+        /// Override the target skills root directory
+        #[arg(long)]
+        dir: Option<PathBuf>,
     },
 }
 
@@ -742,8 +767,6 @@ fn print_json<T: serde::Serialize>(val: &T) -> Result<()> {
 
 fn run() -> Result<()> {
     let cli = Cli::parse();
-    let cwd = resolve_cwd(&cli)?;
-    let db_path = resolve_db_path(&cli)?;
 
     match &cli.command {
         Commands::Version => {
@@ -757,6 +780,25 @@ fn run() -> Result<()> {
             }
             return Ok(());
         }
+        Commands::Skill { cmd } => match cmd {
+            SkillCmd::Show => {
+                let mut stdout = io::stdout().lock();
+                pi_projects::skill::show(&mut stdout)?;
+                return Ok(());
+            }
+            SkillCmd::Install { dir } => {
+                let mut stdout = io::stdout().lock();
+                pi_projects::skill::install(dir.as_deref(), &mut stdout)?;
+                return Ok(());
+            }
+        },
+        _ => {}
+    }
+
+    let cwd = resolve_cwd(&cli)?;
+    let db_path = resolve_db_path(&cli)?;
+
+    match &cli.command {
         Commands::Upgrade { offline, backup } => {
             if !offline {
                 bail!(
@@ -779,11 +821,22 @@ fn run() -> Result<()> {
             }
             return Ok(());
         }
+        Commands::Mcp { read_only } => {
+            let server = pi_projects::mcp::ProjectsMcpServer::new(db_path, cwd, *read_only);
+            let rt = tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()?;
+            rt.block_on(server.serve_stdio())?;
+            return Ok(());
+        }
         _ => {}
     }
 
     match cli.command {
-        Commands::Version | Commands::Upgrade { .. } => unreachable!(),
+        Commands::Version
+        | Commands::Upgrade { .. }
+        | Commands::Skill { .. }
+        | Commands::Mcp { .. } => unreachable!(),
 
         Commands::Digest {
             ref slug,

@@ -2,6 +2,8 @@ pub mod autonomy;
 pub mod db;
 pub mod handoffs;
 pub mod loop_state;
+pub mod mcp;
 pub mod model;
 pub mod render;
+pub mod skill;
 pub mod work;
