@@ -27,8 +27,8 @@ to see where the work stands.
    **Enter** to expand it if it's folded. Open a card to see its
    **Verification** field and history. Test output doesn't update the board
    on its own: the coordinator records it, or you can enter it yourself when
-   moving a card to Done. This is ordinary Pi work with its usual tool permissions.
-   [Delegate separately through `pi-subagents`](workers.md) when needed.
+   moving a card to Done. To delegate work to parallel subagents with scoped
+   autonomy profiles, see [delegation, autonomy, and rotation](workers.md).
 
 ## Find the chat that needs you
 
@@ -98,15 +98,20 @@ revision. **o** opens the same saved copy [in Leaf when available](rex.md#open-a
 
 Pi's key remaps take precedence. Use **Actions** if a shortcut is taken.
 
-- **Resume:** `/projects coordinator csv-export` from another Pi chat, even a
-  blank one. Resuming doesn't restart the chat's previous turn.
+- **Attach / Resume:** `/projects attach csv-export` makes your current saved
+  chat the coordinator (when no other coordinator is live);
+  `/projects coordinator csv-export` opens or focuses an existing coordinator.
+- **Rotate:** `/projects rotate` opens a fresh coordinator chat for the same
+  project, carrying over tasks, Library, `current.md`, and `project:<slug>` PR
+  watches.
+- **Profile, Park, Digest:** `/projects profile [level]` views or changes the
+  autonomy profile; `/projects park <idea>` captures a tangent; `/projects digest`
+  (or `pi-projects digest [slug]` from a shell) shows `current.md`.
 - **Archive:** Quit the other project chats first, then run `/projects close`
   in the coordinator. This archives the project and quits that chat. Read
   saved records with `/projects --archived` or `/projects open csv-export`.
 - **Restore:** `/projects reopen csv-export` makes the project active again
   and opens the saved coordinator.
 
-To [delegate a task](workers.md), ask the coordinator for a brief and launch
-through `pi-subagents`. Separately, `/projects workers --store /absolute/path`
-can read a legacy managed store without starting its host, resuming worker
-conversations, or acknowledging their results.
+For scoped worker delegation via `pi-subagents`, autonomy ceilings, and
+chat rotation, see [delegation, autonomy, and rotation](workers.md).
