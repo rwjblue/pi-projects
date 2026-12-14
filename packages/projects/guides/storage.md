@@ -75,11 +75,15 @@ Use `/projects` in Pi in place of the old sidebar (`--watch` or `--web`) and
 `/projects library` for saved files. `pi-projects --json` and single-shot
 terminal inspection are still available.
 
-## Verified launch stores
+A writable open of a PRD2 registry installs SQLite guards that prevent even
+older writers from closing a task or archiving a project with tracked active
+runs. Read-only views do not install the guards or change the registry format.
 
-`pi-projects launch --store DIR` creates a fresh private authority ledger,
-per-worker SQLite files, and a local socket. `PI_PROJECTS_DIR` doesn't select
-it. Use `pi-projects status --store DIR` or `/projects workers --store DIR`
+## Existing managed worker stores
+
+The retired `pi-projects launch` command stored its private authority ledger,
+per-worker SQLite files, and local socket separately from `PI_PROJECTS_DIR`.
+Use `pi-projects status --store DIR` or `/projects workers --store DIR`
 to inspect one saved ledger. This doesn't read the worker database or prove a
 live run has settled. The coordinator's conversation isn't saved to Pi history.
 

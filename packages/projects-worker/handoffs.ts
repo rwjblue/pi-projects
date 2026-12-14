@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { RegistryServices } from "./registry.ts";
+import type { ChatRow, RegistryServices } from "./registry.ts";
 
 export const handoffSchema = `
   CREATE TABLE IF NOT EXISTS handoffs (
@@ -41,7 +41,8 @@ function message(row: HandoffRow): Handoff {
   };
 }
 
-export function createHandoffs({ statement, tx, row, project, now }: Pick<RegistryServices, "statement" | "tx" | "row" | "project" | "now">) {
+export function createHandoffs({ statement, tx, row, project, now, launchPending }:
+  Pick<RegistryServices, "statement" | "tx" | "row" | "project" | "now"> & { launchPending: (chat: ChatRow) => boolean }) {
   function owned(id: string, owner: string) {
     const chat = row(id);
     if (!chat || chat.owner !== owner) throw new Error("This attachment no longer owns the chat.");
@@ -66,6 +67,9 @@ export function createHandoffs({ statement, tx, row, project, now }: Pick<Regist
       const destination = project(spec.project!);
       if (!destination) throw new Error(`No project named ${spec.project}.`);
       recipient = row(destination.coordinator);
+      if (recipient && recipient.heartbeat === null && launchPending(recipient)) {
+        throw new Error("The destination coordinator has an unconfirmed launch. Retry after the coordinator opens.");
+      }
     }
     if (!recipient) throw new Error("The destination chat is no longer registered.");
     if (recipient.project && project(recipient.project)?.archivedAt != null) {

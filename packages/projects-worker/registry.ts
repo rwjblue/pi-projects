@@ -7,10 +7,12 @@ import type { Project, Statement, Transaction } from "./storage.ts";
 import { createHandoffs, handoffSchema } from "./handoffs.ts";
 import { createWork, workSchema } from "./work.ts";
 import { importWork, recordsSchema } from "./work-records.ts";
+import { createLoopState, loopSchema } from "./coordinator-loop.ts";
 import { managedLedger } from "./managed-authority.ts";
 
 const LEASE_MS = 30_000;
 const LAUNCH_MS = 60_000;
+const ROTATION_TICKET_PREFIX = "rotate-";
 const PRD1 = 0x50524431;
 const APPLICATION_ID = 0x50524432; // PRD2. Old writers reject this, not just a user_version bump.
 const FORMAT = 1;
@@ -74,6 +76,11 @@ function verifyFormat(db: DatabaseSync) {
     throw new Error("This is not a supported ordinary Projects registry. Leave unrelated databases intact.");
   }
 }
+const currentSchema = `${loopSchema}
+  CREATE TABLE IF NOT EXISTS former_project_memberships (
+    chat TEXT NOT NULL REFERENCES chats(id), project TEXT NOT NULL REFERENCES projects(name), PRIMARY KEY (chat, project)
+  );
+`;
 const newSchema = `
     CREATE TABLE IF NOT EXISTS projects (name TEXT PRIMARY KEY, coordinator TEXT UNIQUE NOT NULL);
     CREATE TABLE IF NOT EXISTS archived_projects (
@@ -89,6 +96,7 @@ const newSchema = `
     ${handoffSchema}
     ${workSchema}
     ${recordsSchema}
+    ${loopSchema}
     PRAGMA user_version=${FORMAT};
     PRAGMA application_id=${APPLICATION_ID};
 `;
@@ -140,14 +148,17 @@ export function openRegistry({ file = defaultFile(), now = Date.now, alive = liv
   const db = new DatabaseSync(file, { readOnly });
   try {
     configure(db);
-    if (readOnly || existing) verifyFormat(db);
-    else {
+    if (readOnly || existing) {
+      verifyFormat(db);
+      if (!readOnly) db.exec(currentSchema);
+    } else {
       db.exec("BEGIN IMMEDIATE;");
       if (appId(db) === 0 && !db.prepare("SELECT 1 FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' LIMIT 1").get()) {
         chmodSync(file, 0o600);
         db.exec(newSchema);
       }
       verifyFormat(db);
+      db.exec(currentSchema);
       db.exec("COMMIT;");
       // First-open races can report SQLITE_BUSY before busy_timeout applies.
       const deadline = Date.now() + 1500;
@@ -198,9 +209,36 @@ export function openRegistry({ file = defaultFile(), now = Date.now, alive = liv
     };
   }
 
-  const work = createWork({ statement, tx, row, project, now, alive, chatState: (r) => view(r).state });
+  const dataVersion = statement<{ data_version: number }>("PRAGMA data_version");
+  const work = createWork({ statement, tx, row, project, now, alive, chatState: (r) => view(r).state,
+    refreshTaskDigest: (scope, cwd): void => { loop.syncCurrentMarkdown(scope, cwd); } });
+  const loop = createLoopState({
+    statement,
+    tx,
+    row,
+    project,
+    now,
+    alive,
+    registryDir: dirname(file),
+    digestTasks: work.digestTasks,
+    dataVersion: () => dataVersion.get()!.data_version,
+    resolveTask: work.task,
+    readOnly,
+  });
+  const unreadProjectHandoffs = (chat: string, scope: string) => statement<{ count: number }>(
+    "SELECT count(*) AS count FROM handoffs WHERE recipient=? AND recipient_project=? AND reply_to IS NULL AND read_at IS NULL",
+  ).get(chat, scope)!.count;
   const intentStillOpen = (r: ChatRow | undefined) => project(r?.project ?? "")?.archivedAt == null;
-  const launchPending = (r: ChatRow | undefined) => r?.launch_at != null && now() - r.launch_at < LAUNCH_MS;
+  const launchPending = (r: ChatRow | undefined, at = now()) => r?.launch_at != null && at - r.launch_at < LAUNCH_MS;
+  function stagedRotation(r: ChatRow | undefined, ticket: string) {
+    if (!r?.project || !r.parent || r.heartbeat !== null || r.launch !== ticket || !ticket.startsWith(ROTATION_TICKET_PREFIX)) return;
+    const record = project(r.project);
+    if (record?.archivedAt === null && record.coordinator === r.parent) return { project: r.project, previousId: r.parent };
+  }
+  function hasPendingRotation(name: string, current: string) {
+    return Boolean(statement(`SELECT 1 FROM chats WHERE project=? AND parent=? AND launch GLOB ?
+      AND launch_at>? AND heartbeat IS NULL LIMIT 1`).get(name, current, `${ROTATION_TICKET_PREFIX}*`, now() - LAUNCH_MS));
+  }
   const reserveLaunch = (id: string, ticket: string) => statement("UPDATE chats SET launch=?, launch_at=?, updated=MAX(updated+1, ?) WHERE id=?")
     .run(ticket, now(), now(), id);
   const setActivity = (id: string, owner: string, state: State) =>
@@ -210,9 +248,14 @@ export function openRegistry({ file = defaultFile(), now = Date.now, alive = liv
     close: () => db.close(),
     file,
     work,
+    loop,
     isRetiredChat,
     project,
-    handoffs: createHandoffs({ statement, tx, row, project, now }),
+    unreadProjectHandoffs,
+    stagedCoordinatorRotation(id: string, ticket: string) {
+      return stagedRotation(row(id), ticket);
+    },
+    handoffs: createHandoffs({ statement, tx, row, project, now, launchPending }),
     get(id: string) { const r = row(id); return r ? view(r) : undefined; },
     owns(id: string, owner: string) { const r = row(id); return Boolean(r?.owner === owner && r.pid && alive(r.pid)); },
     list: (name?: string | null) => (name
@@ -230,13 +273,26 @@ export function openRegistry({ file = defaultFile(), now = Date.now, alive = liv
             (existing.path != null && existing.path !== path))) return false;
         if (!launch && launchPending(existing)) return false;
         if (existing?.owner && existing.owner !== owner && alive(existing.pid!)) return false;
+        const rotation = launch?.startsWith(ROTATION_TICKET_PREFIX) ? stagedRotation(existing, launch) : undefined;
+        if (launch?.startsWith(ROTATION_TICKET_PREFIX) && !rotation) return false;
+        if (rotation) {
+          if (existing?.task) throw new Error("The fresh chat was linked to a task during rotation. Use a different chat as coordinator.");
+          if (loop.hasActiveRuns(rotation.project)) {
+            throw new Error("New delegated runs were recorded during rotation. Settle them before replacing the coordinator.");
+          }
+        }
         statement(`INSERT INTO chats(id, title, cwd, path, owner, pid, block, heartbeat, updated, launch)
           VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET
             owner=excluded.owner, pid=excluded.pid, block=excluded.block, path=excluded.path,
-            title=excluded.title, heartbeat=excluded.heartbeat, prompt=NULL,
+            cwd=excluded.cwd, title=excluded.title, heartbeat=excluded.heartbeat, prompt=NULL,
             launch=excluded.launch, launch_at=NULL, updated=MAX(chats.updated+1, excluded.updated),
             activity=CASE chats.activity WHEN 'working' THEN 'interrupted' WHEN 'queued' THEN 'idle' ELSE chats.activity END
         `).run(id, line(title), cwd, path, owner, pid, block ?? null, now(), now(), launch);
+        if (rotation) {
+          statement("UPDATE projects SET coordinator=? WHERE name=?").run(id, rotation.project);
+          statement("UPDATE chats SET parent=?, updated=MAX(updated+1, ?) WHERE id=?").run(id, now(), rotation.previousId);
+          statement("UPDATE chats SET parent=NULL WHERE id=?").run(id);
+        }
         return true;
       });
     },
@@ -309,6 +365,7 @@ export function openRegistry({ file = defaultFile(), now = Date.now, alive = liv
           throw new Error("Close a project from its coordinator.");
         }
         if (record.archivedAt !== null) return record.name;
+        if (loop.hasActiveRuns(record.name)) throw new Error("Settle the project's delegated runs before closing it.");
         const others = statement<ChatRow>(`${selectChats} WHERE project=? AND id<>?`).all(record.name, id);
         if (others.some((other) => view(other).attached ||
             (other.launch_at !== null && now() - other.launch_at < LAUNCH_MS))) {
@@ -344,25 +401,127 @@ export function openRegistry({ file = defaultFile(), now = Date.now, alive = liv
           .run(name, coordinator || existing?.coordinator === id ? null : existing!.coordinator, now(), id);
       });
     },
+    hasLeftProject(id: string, scope: string) {
+      if (readOnly && !statement("SELECT 1 FROM sqlite_schema WHERE name='former_project_memberships'").get()) return false;
+      return Boolean(statement("SELECT 1 FROM former_project_memberships WHERE chat=? AND project=?").get(id, scope));
+    },
     detach(id: string) {
       return tx(() => {
         if (statement("SELECT 1 FROM projects WHERE coordinator=?").get(id)) {
           throw new Error("Cannot detach a project coordinator.");
         }
         if (isRetiredChat(id)) throw new Error("Retired worker chats cannot be attached or detached.");
+        // Remember the previous association without changing the saved Alerts override.
+        statement(`INSERT OR IGNORE INTO former_project_memberships (chat, project)
+          SELECT id, project FROM chats WHERE id=? AND project IS NOT NULL`).run(id);
         statement("UPDATE chats SET project=NULL, parent=NULL, report=NULL, report_id=NULL, note=NULL, updated=MAX(updated+1, ?) WHERE id=?")
           .run(now(), id);
       });
     },
-    beginOpen(id: string, launch: string) {
+    stageCoordinatorRotation(name: string, previousId: string, owner: string, next: { id: string; cwd: string; path: string; title: string }) {
+      return tx(() => {
+        const record = project(name), previous = row(previousId);
+        if (!record || record.coordinator !== previousId || previous?.project !== name || previous.owner !== owner) {
+          throw new Error("Rotate from the attached project coordinator.");
+        }
+        if (record.archivedAt !== null) throw new Error(`Reopen ${name} before rotating its coordinator.`);
+        if (hasPendingRotation(name, previousId)) throw new Error(`A rotation for ${name} has a launch pending. Check Rex or wait for the ticket to expire.`);
+        if (loop.hasActiveRuns(name)) throw new Error("Settle the project's delegated runs before rotating. Check for untracked workers separately.");
+        if (row(next.id)) throw new Error("The fresh coordinator session ID is already registered.");
+        // The staged chat uses the existing launch lease. Its parent is the
+        // coordinator that authorized the handoff; the project pointer stays put.
+        const ticket = `${ROTATION_TICKET_PREFIX}${randomUUID()}`;
+        const at = now();
+        statement(`INSERT INTO chats (id, title, cwd, path, project, parent, activity, launch, launch_at, updated)
+          VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?)`)
+          .run(next.id, line(next.title), next.cwd, next.path, name, previousId, ticket, at, at);
+        return ticket;
+      });
+    },
+    cancelCoordinatorRotation(id: string, ticket: string) {
+      return tx(() => {
+        // Only call this when no external launch was dispatched. A candidate
+        // that has already claimed its ticket is never modified by cancellation.
+        const next = row(id);
+        if (!stagedRotation(next, ticket) || next?.launch_at == null) return undefined;
+        if (statement("SELECT 1 FROM handoffs WHERE recipient=? OR sender=? LIMIT 1").get(id, id) ||
+            statement("SELECT 1 FROM rex_layout_leases WHERE chat=?").get(id) ||
+            statement("SELECT 1 FROM task_chats WHERE chat=?").get(id) ||
+            statement("SELECT 1 FROM task_history WHERE chat=? LIMIT 1").get(id) ||
+            statement("SELECT 1 FROM chats WHERE parent=? LIMIT 1").get(id)) {
+          statement("UPDATE chats SET launch=NULL, launch_at=NULL, activity='idle', updated=MAX(updated+1, ?) WHERE id=?").run(now(), id);
+          return false;
+        }
+        statement("DELETE FROM chats WHERE id=?").run(id);
+        return true;
+      });
+    },
+    claimCoordinator(name: string, chatId: string) {
+      projectSlug(name);
+      return tx(() => {
+        const chat = row(chatId);
+        if (!chat) throw new Error("This Pi session is not registered.");
+        if (chat.project && chat.project !== name) throw new Error("Detach from the current project first.");
+        const existing = project(name);
+        if (existing?.coordinator !== chatId && statement(`SELECT 1 FROM task_chats tc JOIN project_tasks t ON t.id=tc.task
+          WHERE tc.chat=? AND t.project=?`).get(chatId, name)) {
+          throw new Error("This chat is assigned to a task. Use a different saved chat as coordinator.");
+        }
+        if (!existing) {
+          statement("INSERT INTO projects VALUES (?, ?)").run(name, chatId);
+          statement("UPDATE chats SET project=?, parent=NULL, updated=MAX(updated+1, ?) WHERE id=?")
+            .run(name, now(), chatId);
+          return { created: true, previousCoordinator: null as string | null, previousUnreadProjectHandoffs: 0 };
+        }
+        if (existing.archivedAt != null) throw new Error(`Reopen ${name} before attaching a coordinator.`);
+        if (existing.coordinator === chatId) {
+          statement("UPDATE chats SET project=?, parent=NULL, updated=MAX(updated+1, ?) WHERE id=?")
+            .run(name, now(), chatId);
+          return { created: false, previousCoordinator: chatId, previousUnreadProjectHandoffs: 0 };
+        }
+        const prev = row(existing.coordinator);
+        if (hasPendingRotation(name, existing.coordinator)) throw new Error(`A rotation for ${name} has a launch pending. Check /projects before retrying.`);
+        if (prev && view(prev).attached) {
+          throw new Error(`Project ${name} already has a live coordinator (${prev.title}). Use /projects rotate in it or quit it first.`);
+        }
+        if (launchPending(prev)) throw new Error(`The coordinator for ${name} has a launch pending. Check /projects before retrying.`);
+        const ts = now();
+        statement("UPDATE projects SET coordinator=? WHERE name=?").run(chatId, name);
+        statement("UPDATE chats SET project=?, parent=NULL, updated=MAX(updated+1, ?) WHERE id=?")
+          .run(name, ts, chatId);
+        if (prev) {
+          statement("UPDATE chats SET parent=?, updated=MAX(updated+1, ?) WHERE id=?")
+            .run(chatId, ts, prev.id);
+        }
+        const previousUnreadProjectHandoffs = unreadProjectHandoffs(existing.coordinator, name);
+        return { created: false, previousCoordinator: existing.coordinator, previousUnreadProjectHandoffs };
+      });
+    },
+    beginOpen(id: string, launch: string, coordinator?: { project: string; rotation: boolean }) {
       return tx(() => {
         const r = row(id);
-        if (!r || !intentStillOpen(r) || (r.owner && alive(r.pid!)) || launchPending(r)) return false;
+        if (!r || !intentStillOpen(r) || (r.owner && alive(r.pid!))) return false;
+        if (coordinator?.rotation) {
+          const staged = stagedRotation(r, launch);
+          if (staged?.project !== coordinator.project || !launchPending(r) || loop.hasActiveRuns(coordinator.project)) return false;
+        } else {
+          if (launch.startsWith(ROTATION_TICKET_PREFIX) || launchPending(r)) return false;
+          if (coordinator && (r.project !== coordinator.project || project(coordinator.project)?.coordinator !== id)) return false;
+        }
         reserveLaunch(id, launch);
         return true;
       });
     },
+    renewCoordinatorLaunch(name: string, id: string, launch: string) {
+      return tx(() => {
+        const r = row(id), at = now();
+        if (stagedRotation(r, launch)?.project !== name || !launchPending(r, at)) return false;
+        statement("UPDATE chats SET launch_at=? WHERE id=?").run(at, id);
+        return true;
+      });
+    },
     cancelOpen(id: string, launch: string) {
+      if (launch.startsWith(ROTATION_TICKET_PREFIX)) return;
       statement("UPDATE chats SET launch=NULL, launch_at=NULL WHERE id=? AND launch=? AND launch_at IS NOT NULL").run(id, launch);
     },
   };

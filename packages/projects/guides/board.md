@@ -28,7 +28,7 @@ to see where the work stands.
    **Verification** field and history. Test output doesn't update the board
    on its own: the coordinator records it, or you can enter it yourself when
    moving a card to Done. This is ordinary Pi work with its usual tool permissions.
-   [Worker assignments](workers.md) are a separate way to delegate.
+   [Delegate separately through `pi-subagents`](workers.md) when needed.
 
 ## Find the chat that needs you
 
@@ -106,7 +106,7 @@ Pi's key remaps take precedence. Use **Actions** if a shortcut is taken.
 - **Restore:** `/projects reopen csv-export` makes the project active again
   and opens the saved coordinator.
 
-Looking for execution rather than tracking? A [worker assignment](workers.md)
-starts separately from a shell. `/projects workers --store /absolute/path`
-can read that assignment's saved records; it doesn't start its host, resume
-worker conversations, or acknowledge their results.
+To [delegate a task](workers.md), ask the coordinator for a brief and launch
+through `pi-subagents`. Separately, `/projects workers --store /absolute/path`
+can read a legacy managed store without starting its host, resuming worker
+conversations, or acknowledging their results.

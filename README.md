@@ -70,7 +70,7 @@ and find the [accepted checklist](.github/media/projects/terminal-library.webp).
 | Pick up an existing chat, link it to a card, or save a plan | [Use the board](packages/projects/guides/board.md) |
 | Ask another project a question without interrupting its chat | [Send a handoff](packages/projects/guides/handoffs.md) |
 | Open projects in their own Rex session or read a Library file in Leaf | [Use Rex and Leaf](packages/projects/guides/rex.md) |
-| Delegate implementation or verification | [Run a separate worker assignment](packages/projects/guides/workers.md) (macOS/Linux) |
+| Delegate implementation or verification | [Delegate from an ordinary Pi chat](packages/projects/guides/workers.md) |
 | Back up, upgrade, or uninstall without losing my records | [Storage and recovery](packages/projects/guides/storage.md) |
 
 Projects stores the board locally. Pi keeps the chat transcripts separately.

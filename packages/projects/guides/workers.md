@@ -1,61 +1,57 @@
-# Delegate work with a verified launch
+# Delegate work from Pi
 
-Use a launch when you want new work done, such as checking a preview
-configuration and reporting the evidence. If you just want to track or
-reopen an existing Pi chat, [use the ordinary board](board.md) instead.
+For new work, run `/projects attach <slug>` in a saved Pi chat or
+`/projects new <slug>` to start fresh. Set the project's autonomy with
+`/projects profile`, then ask the coordinator to prepare a `project_delegation`
+brief. Put the returned `preamble` at the start of the `pi-subagents` task,
+set the run's `timeoutMs`, verify the worker's tools against the permitted
+capabilities, and apply the suggested `with-lock`.
+Projects does not launch or sandbox workers or enforce their deadlines. Without
+an explicit `pi-autonomy-ceiling` in repository policy, the ceiling is `work-pr`.
+Write the ceiling as an unindented declaration outside Markdown or HTML code examples. Conflicting
+or invalid declarations in one file fail closed to `research-only`.
+`commit-message-default` controls commit wording, not repository authority.
 
-A launch fixes the objective, checkout, model destination, time limit,
-and maximum tool access before it sends anything. That's what “verified”
-refers to: it doesn't certify the result or sandbox the worker. The
-coordinator can give each worker fewer tools, but can't broaden the launch's
-permissions. Workers act within those permissions without per-tool approval;
-questions about what to do still come to you.
+Record progress back on the project board. Before calling `agent_pr_watch` for
+a verified PR URL, confirm that Agent PR Alerts is using `project:<slug>`.
+If attaching changes the active consumer, reconcile the previous inbox's
+watches and unread deliveries. If the active inbox differs or rotation reports
+a saved consumer, reconcile it, then run `/agent-pr-alerts consumer default`
+in that chat. Projects does not copy watches between inboxes. After changing
+consumers, a matching name or a fresh turn may not restore alert tools or
+wakes. Follow the Alerts recovery notice, reopen the session if required,
+and verify the inbox before relying on watches. A successful read-only
+Alerts inbox tool call in the correct binding confirms the agent tool can
+access that inbox. When the tool is not verified, use the explicit
+`/agent-pr-alerts` commands or ask the operator.
 
-## Launch
+Settle tracked runs before rotating, and check untracked workers yourself:
+replacing an ordinary Pi chat can stop work owned by that chat. If a handoff reports
+an unconfirmed coordinator launch, retry after the coordinator opens. For older
+run history, pass `nextBefore` from `project_delegation` list as `before`
+with the same filters. `current.md` retains recent PR links even after the
+worker runs settle. After rotation, verify the selected project inbox
+and run `/agent-pr-alerts inbox`; already-unread updates may not wake the new chat.
 
-Run `pi-projects launch --help` in a shell on macOS or Linux, not inside an
-ordinary Pi chat. Rex is optional. If the binary isn't on your PATH, use
-`npm exec --package @rwjblue/pi-projects -- pi-projects` in place of
-`pi-projects` in the commands below.
+Run `/projects park` to review parked ideas, then use the displayed
+`/projects park --page N` command for older ideas. `project_park` returns
+`nextPage` when another page is available.
 
-Start with **Inspect** if you don't need checkout edits or shell commands.
-Inspect can still read text outside the checkout and send data to your
-chosen model. **Local tools** can run Bash with your account's access;
-use it only if you intend to grant that access.
+To replace the transcript summary with `current.md` when using bounded
+compaction, start Pi with `PI_PROJECTS_COMPACTION_SESSION_ID` set to the exact
+saved coordinator session ID. The provider uses the latest pre-rendered digest,
+refreshed by Projects outside compaction. Other sessions keep normal transcript compaction,
+including the fresh chat after `/projects rotate`. Do not use bounded-compaction's
+separate file fallback for this: that fallback survives session switches.
 
-```sh
-pi-projects launch \
-  --store "$HOME/.local/state/preview-check" \
-  --cwd "$PWD" --preset inspect --minutes 45 \
-  --url 'https://model.example.com/v1/chat/completions' --model example-model \
-  --objective 'Check the preview configuration and report what still needs a decision.'
-```
+## Recover an existing managed worker store
 
-Replace the example URL and model with your own. The store must be a new
-directory path outside the checkout, with an existing parent and a short
-enough path for a Unix socket. Use a trusted,
-exact Chat Completions URL and model ID. Requests are text-only and
-non-streaming; HTTP is accepted only for loopback IPs. If the endpoint
-requires authentication, set `PI_PROJECTS_MANAGED_KEY` to a literal value
-in the launch environment. No Pi profile, extensions, hooks, MCP, OAuth,
-executable auth, or alternate model routes are loaded. Failed sends aren't
-silently retried, and redirects are refused.
+The standalone `pi-projects launch` command is retired. The commands below
+inspect or recover an existing managed store on macOS or Linux; they cannot
+start a new assignment. If `pi-projects` is not on your PATH, use
+`npm exec --package @rwjblue/pi-projects -- pi-projects` in place of the binary.
 
-| Choose | What the coordinator and workers can use |
-| --- | --- |
-| **Inspect** (`--preset inspect`) | Bounded regular UTF-8 text reads and in-scope project tools. It does **not** restrict reads to the checkout. |
-| **Local tools** (`--preset local`) | `read`, `edit`, `write`, and `bash`, plus project tools. **Not a sandbox.** Bash has your account's access. It can change Projects state, use local credentials, and send data. Use it only for work you trust with that access. |
-| `--tools read,edit` | A smaller native subset of the chosen preset. `--tools=''` leaves project controls but no native tools. `edit` itself reads the file; excluding `read` does not prevent all reads. |
-| `--no-tools` | No model-facing tools, including dispatch and automatic worker updates. |
-
-Native edit and write use bounded text files inside the checkout; new
-files go into existing directories. They reject special files, final
-symlinks, hard-link aliases, and managed, profile, dependency, and VCS
-state. These checks assume trusted same-account code, not hostile processes
-racing filesystem operations. Neither the checkout nor a worktree confines
-Bash. Keep pushes, publishes, and sends as separate operator decisions.
-
-## Check work or intervene
+### Check work or intervene
 
 The launch's `/projects` board shows the operator objective, checkout,
 model destination, tool ceiling, expiry, and worker status. `/stop WORKER_ID`
@@ -86,15 +82,12 @@ managed worker with mutation tools or Bash can hold the checkout's writer
 slot on this host. Inspectors can work alongside it. This doesn't
 arbitrate with coordinator edits, separate launches, or other processes.
 
-## Close or recover
+### Close or recover
 
-Quit with `/quit` or close the terminal. Admitted workers can finish while
-detached until their original expiry. Answers and steering don't extend it.
-The coordinator is in memory: there is no Rex reopen, Pi resume, reload, or
-`/projects create` path back in. To change the assignment or destination,
-revoke the old launch and use a new store. Projects won't load old context,
-worker reports, or handoffs into that session. This doesn't stop you from
-re-entering text or prevent tool reads or shell egress.
+Admitted workers can finish after their old coordinator exits, until the
+original expiry. Answers and steering don't extend it. You cannot resume
+that coordinator in Pi or import its history, reports, or handoffs into an
+ordinary project.
 
 If the host exits unexpectedly, use `pi-projects cleanup --store "$store"`.
 It can inspect and settle interrupted runs, never re-arm them. Check
@@ -105,7 +98,4 @@ inspect possible effects, then acknowledge the exact operation with
 This releases its slot, not the effect, and does not replay it.
 Use `pi-projects shutdown --store "$store"` when no work remains.
 
-This is the only way to run workers. Ordinary project chats, tasks, library,
-and handoffs remain available. Old worker tabs, grants, approvals, and
-captured-text research are not reopened or imported. Stop any older host
-with its matching install before sharing its checkout.
+Stop any older host with its matching install before sharing its checkout.

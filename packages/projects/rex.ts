@@ -13,7 +13,7 @@ export async function openChat({ exec, chat, anchor, extension, node, cli, agent
   begin: Registry["beginOpen"]; get: Registry["get"]; launch: string; focus?: boolean;
   wait?: typeof delay; targetSession?: string | undefined; label?: string;
 }) {
-  if (chat.mode != null) throw new Error("Retired worker chats cannot be opened. Use pi-projects launch.");
+  if (chat.mode != null) throw new Error("Retired worker chats cannot be opened.");
   if (chat.attached) {
     if (!chat.block) throw new Error("This chat is already open outside Rex.");
     const current = await inspect(exec, chat.block);
@@ -43,7 +43,10 @@ export async function openChat({ exec, chat, anchor, extension, node, cli, agent
   const saved = chatTranscript(chat);
   if (!begin(chat.id, launch)) throw new Error("A launch is already pending or the chat is open; inspect Rex before retrying.");
 
-  const env = { PI_PROJECTS_LAUNCH: `${chat.id}:${launch}`, ...(registryDir ? { PI_PROJECTS_DIR: registryDir } : {}) };
+  const env = {
+    PI_PROJECTS_LAUNCH: `${chat.id}:${launch}`,
+    ...(registryDir ? { PI_PROJECTS_DIR: registryDir } : {}),
+  };
   const args = [cli, "--agent-dir", agentDir, "--extension", extension];
   if (sessionDir) args.push("--session-dir", sessionDir);
   args.push("--session", saved);

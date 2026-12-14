@@ -28,3 +28,8 @@ up the rest. Delivery is tracked per conversation branch. Opening a
 handoff in Inbox clears its unread badge; it still reaches the conversation.
 Sending one doesn't wake the recipient, grant permission, or share either
 chat's transcript. Read and reply in Pi.
+
+Nothing is moved to a new coordinator. If rotation or attachment reports
+unread project handoffs, open the previous coordinator and check its inbox.
+Replies still go to the original sender, even when another chat coordinates
+the project.

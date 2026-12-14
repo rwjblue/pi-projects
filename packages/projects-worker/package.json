@@ -19,6 +19,8 @@
   "exports": {
     "./registry": "./registry.ts",
     "./work": "./work.ts",
+    "./autonomy": "./autonomy.ts",
+    "./loop": "./coordinator-loop.ts",
     "./handoffs": "./handoffs.ts",
     "./inspect": "./managed-inspect.ts",
     "./host": "./managed-host.ts",
@@ -26,6 +28,8 @@
   },
   "files": [
     "registry.ts",
+    "autonomy.ts",
+    "coordinator-loop.ts",
     "durable-protocol.ts",
     "work.ts",
     "work-records.ts",
@@ -51,6 +55,7 @@
     "@earendil-works/pi-coding-agent": "1.8.0",
     "@earendil-works/pi-durable": "1.8.0",
     "@earendil-works/pi-schema": "1.8.0",
+    "marked": "18.0.11",
     "typebox": "1.3.27"
   }
 }

@@ -5,8 +5,9 @@ import { execFile, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
+import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 
@@ -126,9 +127,12 @@ async function eventually(check, explanation) {
   throw new Error(explanation + "\n" + [...children].map(c => c.output?.() ?? "").join("\n") +
     stores.map(dir => existsSync(join(dir, "managed-host.log")) ? readFileSync(join(dir, "managed-host.log"), "utf8") : "").join("\n"));
 }
-const cli = (...args) => run(node, [board, ...args], { cwd, env, timeout: 7000 });
+// Keep testing the retained verified worker runtime without reviving its public launcher.
+const launchFixture = join(tmp, "launch-fixture.mjs");
+const managed = createRequire(realpathSync(join(pkg, "package.json"))).resolve("@rwjblue/pi-projects-worker/launch");
+const cli = (...args) => run(node, [args[0] === "launch" ? launchFixture : board, ...args], { cwd, env, timeout: 7000 });
 const state = async dir => JSON.parse((await cli("status", "--store", dir, "--json")).stdout);
-const launchArgs = (dir, server, model, preset, objective, extra) => [board, "launch", "--store", dir, "--url", url(server),
+const launchArgs = (dir, server, model, preset, objective, extra) => [launchFixture, "launch", "--store", dir, "--url", url(server),
   "--model", model, "--preset", preset, "--objective", objective, "--cwd", cwd, ...extra];
 function launch(dir, server, model, preset, objective, extra = []) {
   stores.push(dir);
@@ -151,6 +155,9 @@ async function close(child) {
 const marker = join(tmp, "side-effect");
 const profileFile = join(profile, "settings.json");
 try {
+  writeFileSync(launchFixture, `import { managedCLI } from ${JSON.stringify(pathToFileURL(managed).href)};
+await managedCLI(process.argv.slice(2), ${JSON.stringify(board)});
+`);
   a.listen(0, "127.0.0.1"); b.listen(0, "127.0.0.1");
   await Promise.all([once(a, "listening"), once(b, "listening")]);
   redirectTarget = url(b);

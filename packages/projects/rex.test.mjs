@@ -57,6 +57,8 @@ test("a project coordinator is opened by its saved path, never as a blank replac
   await openChat({ ...launch, chat: { ...coordinator, path }, begin: () => true, get: () => ({ attached: true, block }) });
   assert.deepEqual(calls.at(-1).slice(-2), ["--session", path]);
   assert.ok(!calls.at(-1).includes("--session-id"));
+  assert.ok(calls.at(-1).every(arg => !/^(PI_PROJECT_SLUG|PI_COMPACTION_HANDOFF_FILE)=/.test(arg)),
+    "Rex leaves consumer and compaction context to the attached coordinator's session bridges");
 });
 
 test("an existing attachment is focused even if in another Rex session; an unknown live block is not restarted", async () => {
