@@ -5,7 +5,7 @@ import { closeSync, constants, fstatSync, linkSync, lstatSync, mkdirSync, openSy
 import { access, realpath, stat } from "node:fs/promises";
 import { basename, delimiter, dirname, isAbsolute, join } from "node:path";
 import { promisify } from "node:util";
-import { checkStaticHtml, documentReference, entryFilename, type Entry } from "@rwjblue/pi-projects-worker/work";
+import { checkStaticHtml, documentReference, entryFilename, type Entry } from "./types.ts";
 import { assertLocal, inspect, localServer, located, view, type RexExec } from "./rex-home.ts";
 
 const run = promisify(execFile);

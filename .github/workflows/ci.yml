@@ -42,8 +42,6 @@ jobs:
       - run: cargo test
       - run: cargo build --bin projects
       - run: npm test --workspace @rwjblue/pi-projects
-      - if: runner.os != 'Windows'
-        run: npm test --workspace @rwjblue/pi-projects-worker
       - run: npm install --prefix .pi-cli --ignore-scripts --no-package-lock "@earendil-works/pi-coding-agent@$PI_VERSION"
       - run: node packages/projects/test/coordinator-resume-smoke.mjs "$PI_CLI"
       - if: runner.os != 'Windows'
@@ -53,6 +51,5 @@ jobs:
           npm run test:package -- "$PI_CLI"
           version="$(node -p 'require("./packages/projects/package.json").version')"
           test -s "dist/rwjblue-pi-projects-$version.tgz"
-          test -s "dist/rwjblue-pi-projects-worker-$version.tgz"
         env:
           PI_PROJECTS_PACK_OUTPUT: dist

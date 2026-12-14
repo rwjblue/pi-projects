@@ -1,17 +1,22 @@
 import { resolve } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { artifactFormats, documentReference, entryKinds, taskStates, type EntryDraft } from "@rwjblue/pi-projects-worker/work";
-import type { Registry } from "@rwjblue/pi-projects-worker/registry";
+import type { Registry } from "./client.ts";
 import {
+  artifactFormats,
   autonomyProfiles,
-  LANE_TIMEOUT_MS,
+  documentReference,
+  entryKinds,
   lanePresets,
   lockNamePattern,
-  workerAuthorityPreamble,
+  parkedStates,
+  runStates,
+  taskStates,
+  type EntryDraft,
   type LanePreset,
-} from "@rwjblue/pi-projects-worker/autonomy";
-import { parkedStates, runStates, type ParkedState, type RunState } from "@rwjblue/pi-projects-worker/loop";
+  type ParkedState,
+  type RunState,
+} from "./types.ts";
 
 export const managementTools = [
   "project_overview",
@@ -198,25 +203,15 @@ export function registerCoordinator(pi: ExtensionAPI, current: () => { store: Re
         const { items, nextBefore } = store.loop.listRuns(project, Boolean(args.includeAll), args.task ?? undefined, args.before);
         return result({ project, runs: items, nextBefore });
       }
-      function authority(lane: LanePreset, workspace?: string | null) {
-        const target = workspace ? resolve(cwd, workspace) : cwd;
-        const autonomy = store.loop.effectiveAutonomy(project, cwd, target);
-        return { autonomy, lane, timeoutMs: LANE_TIMEOUT_MS[lane], preamble: workerAuthorityPreamble({
-          project, profile: autonomy.effective, lane, repoCwd: target, lockName: args.lockName,
-        }) };
-      }
       if (action === "brief") {
-        const attemptCount = args.task ? store.loop.countRuns(project, args.task) : undefined;
-        const churnWarning = attemptCount !== undefined && attemptCount >= 2
-          ? `Churn alert: task ${args.task} already has ${attemptCount} recorded delegated runs. Narrow the scope, do not revive a high-context worker, or escalate to the operator before launching another run.`
-          : undefined;
-        return result({
-          project,
-          ...authority(args.lane ?? "fast", args.workspace),
-          prConsumer: `project:${project}`,
-          ...(attemptCount !== undefined ? { attemptCount } : {}),
-          ...(churnWarning ? { churnWarning } : {}),
+        const target = args.workspace ? resolve(cwd, args.workspace) : cwd;
+        const brief = store.loop.prepareBrief(project, cwd, {
+          lane: (args.lane as LanePreset | undefined) ?? "fast",
+          workspace: target,
+          task: args.task,
+          lockName: args.lockName,
         });
+        return result(brief);
       }
       if (!args.runId) throw new Error("runId is required when recording a delegated run.");
       const saved = store.loop.saveRun(id, owner, {
@@ -229,7 +224,21 @@ export function registerCoordinator(pi: ExtensionAPI, current: () => { store: Re
         status: args.status as RunState | undefined,
         note: args.note,
       });
-      return result({ run: saved, ...authority(saved.lane, saved.workspace) });
+      const brief = store.loop.prepareBrief(project, cwd, {
+        lane: saved.lane,
+        workspace: saved.workspace ?? cwd,
+        task: saved.task,
+        lockName: args.lockName,
+      });
+      return result({
+        run: saved,
+        autonomy: brief.autonomy,
+        lane: brief.lane,
+        timeoutMs: brief.timeoutMs,
+        preamble: brief.preamble,
+        ...(brief.attemptCount !== undefined ? { attemptCount: brief.attemptCount } : {}),
+        ...(brief.churnWarning ? { churnWarning: brief.churnWarning } : {}),
+      });
     },
   });
 

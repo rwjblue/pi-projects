@@ -1,4 +1,4 @@
-import type { Registry } from "@rwjblue/pi-projects-worker/registry";
+import type { Registry } from "./client.ts";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { handoffHeader } from "./inbox-view.ts";
 

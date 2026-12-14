@@ -21,6 +21,13 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- Back `@rwjblue/pi-projects` with the standalone Rust `projects` binary
+  (`PROJECTS_BIN` or `projects` on `PATH`) instead of Node `node:sqlite` and
+  retire the separate `@rwjblue/pi-projects-worker` package, preserving dynamic
+  tool activation, `/projects` TUI, optional `current.md` compaction handoff,
+  and the Agent PR Alerts bridge.
+  ([#26](https://github.com/rwjblue/pi-projects/pull/26))
+
 - Tighten delegated lane timeout presets (`fast`: 15m, `heavy`: 45m), add
   anti-churn rules to worker briefs and the coordinator playbook, and surface
   `attemptCount` and `churnWarning` from `project_delegation` once a task hits

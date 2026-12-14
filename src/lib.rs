@@ -4,6 +4,7 @@ pub mod handoffs;
 pub mod loop_state;
 pub mod mcp;
 pub mod model;
+pub mod pi_ops;
 pub mod render;
 pub mod skill;
 pub mod work;

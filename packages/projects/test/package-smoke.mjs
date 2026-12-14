@@ -5,9 +5,11 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { createRequire } from "node:module";
 import { DatabaseSync } from "node:sqlite";
 import { withRpc } from "./rpc-fixture.mjs";
+import { ensureProjectsBin } from "./projects-bin.mjs";
+
+ensureProjectsBin();
 
 assert.ok(process.argv[2], "Usage: node test/package-smoke.mjs <Pi CLI JS path> [package directory]");
 const cli = resolve(process.argv[2]);
@@ -61,8 +63,8 @@ try {
   const entries = readFileSync(fresh.path, "utf8").trim().split("\n").map(JSON.parse);
   assert.equal(entries[0].id, fresh.id);
   assert.ok(!entries.some((entry) => entry.type === "message"), "Creation does not need a chat turn.");
-  const requireFromProjects = createRequire(join(source, "package.json"));
-  const { openRegistry } = await import(pathToFileURL(requireFromProjects.resolve("@rwjblue/pi-projects-worker/registry")));
+  const clientModule = existsSync(join(source, "client.js")) ? join(source, "client.js") : join(source, "client.ts");
+  const { openRegistry } = await import(pathToFileURL(clientModule));
   function archivedAt() {
     const store = openRegistry({ file: join(env.PI_PROJECTS_DIR, "durable-board.sqlite") });
     try { return store.project("fresh").archivedAt; }
@@ -88,7 +90,7 @@ try {
   const created = await prompt("/projects create release", "--session", transcript);
   assert.match(created, /Project release saved \(autonomy: work-pr\)\./);
   assert.doesNotMatch(created, /PR alerts:/, "RPC creation must not claim an active Alerts inbox");
-  assert.match(board("digest", "release"), /Project PR alerts inbox: `project:release`/, "the digest still names the intended project inbox");
+  assert.match(board("digest", "release"), /Alerts inbox: `project:release`/, "the digest still names the intended project inbox");
   const rows = JSON.parse(board("--json", "--project=release"));
   assert.equal(rows.length, 1, "A project-scoped board excludes other chats.");
   assert.equal(rows[0].id, id, "The original chat was loaded, not forked.");

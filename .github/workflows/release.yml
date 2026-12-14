@@ -66,7 +66,6 @@ jobs:
       - name: Publish checked tarballs with npm Trusted Publishing
         run: |
           version="${GITHUB_REF_NAME#v}"
-          bash scripts/publish-package.sh @rwjblue/pi-projects-worker "$version" "./dist/rwjblue-pi-projects-worker-$version.tgz"
           bash scripts/publish-package.sh @rwjblue/pi-projects "$version" "./dist/rwjblue-pi-projects-$version.tgz"
 
   release-notes:

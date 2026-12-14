@@ -21,7 +21,6 @@
   },
   "include": [
     "packages/projects/*.ts",
-    "packages/projects-worker/*.ts",
     "scripts/*.ts"
   ]
 }

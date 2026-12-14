@@ -1,8 +1,6 @@
 import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { Input, matchesKey, wrapTextWithAnsi, type KeyId } from "@earendil-works/pi-tui";
-import { documentReference, entryFilename, type Entry, type EntryInfo, type Snapshot, type Task } from "@rwjblue/pi-projects-worker/work";
-import type { Chat } from "@rwjblue/pi-projects-worker/registry";
-import type { ManagedAssignmentView } from "@rwjblue/pi-projects-worker/inspect";
+import { documentReference, entryFilename, type Chat, type Entry, type EntryInfo, type ManagedAssignmentView, type Snapshot, type Task } from "./types.ts";
 import { entryRef, fit, fitHints, folders, grouped, groupHeader, lanes, libraryItems, listWindow, managedItems,
   matches, queues, refKey, renderRow, sameRecord, tabs, taskItems, taskRef, workerItems, workerWindow,
   type Item, type Ref, type Tab } from "./project-board-view.ts";

@@ -12,8 +12,8 @@ import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 
 const [cli, pkg, rex, leaf] = process.argv.slice(2);
-const requireFromProjects = createRequire(join(pkg, "package.json"));
-const { openRegistry, readRegistry } = await import(pathToFileURL(requireFromProjects.resolve("@rwjblue/pi-projects-worker/registry")));
+const clientModule = existsSync(join(pkg, "client.js")) ? join(pkg, "client.js") : join(pkg, "client.ts");
+const { openRegistry, readRegistry } = await import(pathToFileURL(clientModule));
 const manifest = JSON.parse(readFileSync(join(pkg, "package.json"), "utf8"));
 const tmp = realpathSync(mkdtempSync("/tmp/ppt-"));
 const bin = join(tmp, "bin"), profile = join(tmp, "profile"), state = join(tmp, "state with spaces"), cwd = join(tmp, "checkout");

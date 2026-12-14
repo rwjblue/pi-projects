@@ -4,8 +4,10 @@ import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileS
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { createRequire } from "node:module";
 import { withRpc } from "./rpc-fixture.mjs";
+import { ensureProjectsBin } from "./projects-bin.mjs";
+
+ensureProjectsBin();
 
 assert.ok(process.argv[2], "Usage: node test/coordinator-resume-smoke.mjs <Pi CLI JS path> [package directory] [installed agent dir]");
 const cli = resolve(process.argv[2]);
@@ -14,8 +16,8 @@ const cwd = realpathSync(mkdtempSync(join(tmpdir(), "pi coordinator resume ")));
 const installedAgent = process.argv[4];
 const env = { ...process.env, PI_CODING_AGENT_DIR: installedAgent ?? join(cwd, "agent"), PI_PROJECTS_DIR: join(cwd, "state") };
 for (const key of ["REX_BLOCK", "REX_SERVER", "PI_PROJECTS_LAUNCH", "PI_PROJECT_SLUG"]) delete env[key];
-const resolveRegistry = createRequire(join(source, "package.json")).resolve("@rwjblue/pi-projects-worker/registry");
-const { openRegistry } = await import(pathToFileURL(resolveRegistry));
+const clientModule = existsSync(join(source, "client.js")) ? join(source, "client.js") : join(source, "client.ts");
+const { openRegistry } = await import(pathToFileURL(clientModule));
 const store = openRegistry({ file: join(env.PI_PROJECTS_DIR, "durable-board.sqlite") });
 const slug = "release";
 const id = "00000000-0000-4000-8000-000000000001";

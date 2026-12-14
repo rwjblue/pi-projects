@@ -1,7 +1,5 @@
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
-import type { Chat } from "@rwjblue/pi-projects-worker/registry";
-import type { ManagedAssignmentView } from "@rwjblue/pi-projects-worker/inspect";
-import { entryFilename, type EntryInfo, type Snapshot, type Task } from "@rwjblue/pi-projects-worker/work";
+import { entryFilename, type Chat, type EntryInfo, type ManagedAssignmentView, type Snapshot, type Task } from "./types.ts";
 import { singleLine } from "./tui-parts.ts";
 
 export const tabs = ["Tasks", "Library", "Workers"] as const;

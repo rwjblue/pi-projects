@@ -1,6 +1,7 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { chatTranscript } from "./resume.ts";
-import type { Chat, Registry } from "@rwjblue/pi-projects-worker/registry";
+import type { Registry } from "./client.ts";
+import type { Chat } from "./types.ts";
 import type { RexExec, RexLocation } from "./rex-home.ts";
 
 const inspect = async (exec: RexExec, block: string) =>

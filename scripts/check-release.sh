@@ -3,12 +3,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 version="$(node --input-type=commonjs <<'NODE'
-const { strict: assert } = require("node:assert");
 const projects = require("./packages/projects/package.json");
-const worker = require("./packages/projects-worker/package.json");
-assert.equal(projects.version, worker.version, "Release Projects and the worker in lockstep.");
-assert.equal(projects.dependencies[worker.name], worker.version, "Projects must pin this exact worker version.");
-console.log(worker.version);
+console.log(projects.version);
 NODE
 )"
 if [[ ! "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then

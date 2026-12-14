@@ -12,7 +12,7 @@ use std::path::Path;
 use uuid::Uuid;
 
 const RUNS_PAGE_SIZE: usize = 20;
-const PARKED_PAGE_SIZE: usize = 20;
+const PARKED_PAGE_SIZE: usize = 30;
 
 #[derive(Debug, Default, Clone)]
 pub struct SaveRunSpec {

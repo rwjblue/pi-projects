@@ -21,14 +21,9 @@ type SourceManifest = {
 const emitted = (path: string) => path.replace(/\.ts$/, ".js");
 const declarations = (path: string) => path.replace(/\.ts$/, ".d.ts");
 const manifestAt = (dir: string) => JSON.parse(readFileSync(join(dir, "package.json"), "utf8")) as SourceManifest;
-const workspaces = ["projects-worker", "projects"];
+const workspaces = ["projects"];
 
 try {
-  const worker = manifestAt(join(root, "packages/projects-worker"));
-  const projects = manifestAt(join(root, "packages/projects"));
-  assert.equal(projects.version, worker.version, "Release Projects and the worker in lockstep.");
-  assert.equal(projects.dependencies[worker.name], worker.version, "Projects must pin this exact worker version.");
-
   execFileSync(process.execPath, [tsc, "-p", "tsconfig.pack.json", "--outDir", stage],
     { cwd: root, stdio: ["ignore", 2, 2] });
   const manifests = new Map<string, object>();
