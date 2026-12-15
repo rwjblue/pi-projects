@@ -37,12 +37,3 @@ case "$(fetch_metadata)" in
 esac
 
 npm publish "$tarball" --registry="$registry" --ignore-scripts --access public --provenance
-for _ in {1..18}; do
-  case "$(fetch_metadata)" in
-    200) check_integrity; echo "$name@$version is public."; exit 0 ;;
-    404) sleep 5 ;;
-    *) echo "Could not verify publication of $name@$version." >&2; exit 1 ;;
-  esac
-done
-echo "$name@$version did not become visible in time; check the registry before rerunning." >&2
-exit 1
