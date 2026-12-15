@@ -16,14 +16,14 @@ macOS, Linux, and Windows. Rex, Leaf, `pi-subagents`, and `agent-pr-alerts` are
 optional and connect automatically when installed.
 
 ```sh
-mise use -g github:rwjblue/pi-projects
+mise use -g github:rwjblue/projects
 pi install npm:@rwjblue/pi-projects
 ```
 
 If you're replacing an older local-path install, remove the old package entry
 first so Pi doesn't load Projects twice. If your board uses the older PRD1
 format, run `projects upgrade --offline --backup <new-private-sqlite-file>`
-first (see [Storage and recovery](https://github.com/rwjblue/pi-projects/blob/main/packages/projects/guides/storage.md#upgrade-an-existing-registry)).
+first (see [Storage and recovery](https://github.com/rwjblue/projects/blob/main/packages/projects/guides/storage.md#upgrade-an-existing-registry)).
 
 ## Quickstart (5 commands)
 
@@ -92,10 +92,10 @@ before installing and starting Pi.
 
 ## Guides
 
-- [Agent guide (`projects skill show`)](https://github.com/rwjblue/pi-projects/blob/main/docs/agent-guide.md)
-- [How the coordinator loop works](https://github.com/rwjblue/pi-projects/blob/main/packages/projects/guides/how-it-works.md)
-- [Delegation, autonomy profiles, and rotation](https://github.com/rwjblue/pi-projects/blob/main/packages/projects/guides/workers.md)
-- [Use the Projects board (Tasks, Library, Workers)](https://github.com/rwjblue/pi-projects/blob/main/packages/projects/guides/board.md)
-- [Send a handoff to another project](https://github.com/rwjblue/pi-projects/blob/main/packages/projects/guides/handoffs.md)
-- [Use Rex and Leaf](https://github.com/rwjblue/pi-projects/blob/main/packages/projects/guides/rex.md)
-- [Storage, `current.md`, and PRD1 upgrades](https://github.com/rwjblue/pi-projects/blob/main/packages/projects/guides/storage.md)
+- [Agent guide (`projects skill show`)](https://github.com/rwjblue/projects/blob/main/docs/agent-guide.md)
+- [How the coordinator loop works](https://github.com/rwjblue/projects/blob/main/packages/projects/guides/how-it-works.md)
+- [Delegation, autonomy profiles, and rotation](https://github.com/rwjblue/projects/blob/main/packages/projects/guides/workers.md)
+- [Use the Projects board (Tasks, Library, Workers)](https://github.com/rwjblue/projects/blob/main/packages/projects/guides/board.md)
+- [Send a handoff to another project](https://github.com/rwjblue/projects/blob/main/packages/projects/guides/handoffs.md)
+- [Use Rex and Leaf](https://github.com/rwjblue/projects/blob/main/packages/projects/guides/rex.md)
+- [Storage, `current.md`, and PRD1 upgrades](https://github.com/rwjblue/projects/blob/main/packages/projects/guides/storage.md)
