@@ -17,7 +17,7 @@ SQLite board (`durable-board.sqlite`) and auto-rendered `current.md` digest.
 Install the single Rust binary from GitHub Releases with [`mise`](https://mise.jdx.dev/):
 
 ```sh
-mise use -g github:rwjblue/pi-projects
+mise use -g github:rwjblue/projects
 projects --version
 ```
 

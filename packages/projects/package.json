@@ -13,7 +13,7 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/rwjblue/pi-projects.git",
+    "url": "git+https://github.com/rwjblue/projects.git",
     "directory": "packages/projects"
   },
   "keywords": [

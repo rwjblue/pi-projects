@@ -164,7 +164,7 @@ fn full_cli_lifecycle_tasks_runs_churn_parked_library_digest_and_playbook() {
             "--lane",
             "fast",
             "--pr-url",
-            "https://github.com/rwjblue/pi-projects/pull/99",
+            "https://github.com/rwjblue/projects/pull/99",
             "--status",
             "running",
         ],
@@ -325,7 +325,7 @@ fn full_cli_lifecycle_tasks_runs_churn_parked_library_digest_and_playbook() {
     assert!(on_disk.contains("# Project: ft891-dsp"));
     assert!(on_disk.contains("FD-1 — Verify SHA-256 commit parser"));
     assert!(on_disk.contains("## PRs from Settled Runs"));
-    assert!(on_disk.contains("https://github.com/rwjblue/pi-projects/pull/99"));
+    assert!(on_disk.contains("https://github.com/rwjblue/projects/pull/99"));
     assert!(on_disk.contains("Try 32-bit DSP FFT"));
 
     let playbook = run_cli(

@@ -70,7 +70,7 @@ so the link works outside GitHub too. Add the link once the PR has a number.
 - Restrict the GitHub `npm-release` environment to release tags only, not
   branches.
 - In [npm Trusted Publishing](https://docs.npmjs.com/trusted-publishers/),
-  configure `@rwjblue/pi-projects` for `rwjblue/pi-projects`, workflow
+  configure `@rwjblue/pi-projects` for `rwjblue/projects`, workflow
   `release.yml`, environment `npm-release`.
 
 ## Retry safely
