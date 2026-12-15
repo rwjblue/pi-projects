@@ -5,15 +5,15 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-15
+
 ### Added
 
-- Package standalone `projects` release archives for macOS arm64 and Linux x64
-  (installable via `mise use -g github:rwjblue/projects` or GitHub Releases)
-  with version-matched `projects skill` and stdio `projects mcp` discovery,
-  bundle the discoverable `skills/projects/SKILL.md` stub inside
-  `@rwjblue/pi-projects`, and document cross-host setup for Pi, Codex, Claude
-  Code, Claude Desktop, ChatGPT Desktop, and Antigravity.
-  ([#27](https://github.com/rwjblue/projects/pull/27))
+- Manage the same local board from the standalone `projects` CLI, Pi, or
+  any stdio MCP client. Run `projects skill show` for the version-matched
+  guide or `projects mcp --read-only` to inspect boards without changing them.
+  Download the CLI for macOS arm64 or Linux x64 from GitHub Releases.
+  ([#24](https://github.com/rwjblue/projects/pull/24), [#25](https://github.com/rwjblue/projects/pull/25), [#27](https://github.com/rwjblue/projects/pull/27))
 
 - Attach or rotate a coordinator from an ordinary Pi chat with `/projects`.
   Set a project autonomy profile, park and page through side ideas, and inspect
@@ -29,12 +29,13 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
-- Back `@rwjblue/pi-projects` with the standalone Rust `projects` binary
-  (`PROJECTS_BIN` or `projects` on `PATH`) instead of Node `node:sqlite` and
-  retire the separate `@rwjblue/pi-projects-worker` package, preserving dynamic
-  tool activation, `/projects` TUI, optional `current.md` compaction handoff,
-  and the Agent PR Alerts bridge.
-  ([#26](https://github.com/rwjblue/projects/pull/26))
+- **Before upgrading `@rwjblue/pi-projects`, install the matching CLI** with
+  `mise use -g github:rwjblue/projects@0.4.0` or build it from source. Pi needs
+  `projects` on `PATH` or `PROJECTS_BIN` set to its absolute path. The extension
+  no longer installs `@rwjblue/pi-projects-worker`. Existing PRD2 boards need
+  no offline upgrade. For older boards, follow the
+  [PRD1 backup and upgrade steps](https://github.com/rwjblue/projects/blob/v0.4.0/packages/projects/guides/storage.md#upgrade-an-existing-registry).
+  ([#26](https://github.com/rwjblue/projects/pull/26), [#28](https://github.com/rwjblue/projects/pull/28))
 
 - Tighten delegated lane timeout presets (`fast`: 15m, `heavy`: 45m), add
   anti-churn rules to worker briefs and the coordinator playbook, and surface
@@ -116,7 +117,8 @@ The `v0.3.0` tag did not publish. This is the first npm release after `0.2.0`.
 - Use the board and manual chats on Windows. To delegate to local workers, run
   Pi on macOS or Linux. ([#1](https://github.com/rwjblue/projects/pull/1))
 
-[unreleased]: https://github.com/rwjblue/projects/compare/v0.3.1...HEAD
+[unreleased]: https://github.com/rwjblue/projects/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/rwjblue/projects/compare/v0.3.1...v0.4.0
 [0.3.1]: https://github.com/rwjblue/projects/compare/v0.2.0...v0.3.1
 [0.2.0]: https://github.com/rwjblue/projects/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/rwjblue/projects/compare/v0.1.0...v0.1.1

@@ -1,6 +1,6 @@
 [package]
 name = "pi-projects"
-version = "0.3.1"
+version = "0.4.0"
 edition = "2024"
 publish = false
 description = "Durable multi-project coordinator board, CLI, and autonomy engine"

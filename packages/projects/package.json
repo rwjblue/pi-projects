@@ -1,7 +1,7 @@
 {
   "name": "@rwjblue/pi-projects",
   "description": "A local project inbox for Pi coding-agent sessions",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "private": true,
   "type": "module",
   "license": "MIT",
