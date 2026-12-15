@@ -56,9 +56,11 @@ so the link works outside GitHub too. Add the link once the PR has a number.
    Check the **Release** workflow in GitHub Actions. It stages and verifies the
    Linux x64 and macOS arm64 binary archives + `@rwjblue/pi-projects` tarball,
    creates the GitHub Release (for `mise` installs), and then publishes
-   `@rwjblue/pi-projects` to npm.
+   `@rwjblue/pi-projects` to npm. The job ends when npm accepts the publish.
+   The version may take a few minutes to appear; don't rerun just for that delay.
 5. Verify the GitHub Release assets (`projects-vX.Y.Z-macos-arm64.tar.gz`,
-   `projects-vX.Y.Z-linux-x64.tar.gz`, `SHA256SUMS.txt`) and
+   `projects-vX.Y.Z-linux-x64.tar.gz`, `SHA256SUMS.txt`). Once the version is
+   public, verify the npm tarball matches the tested artifact and check
    [npm provenance](https://docs.npmjs.com/generating-provenance-statements/)
    before updating live installs.
 
